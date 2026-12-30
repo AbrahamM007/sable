@@ -5,8 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/KORA"
 APP="$ROOT/Sable.app"
 MODCACHE="$ROOT/.module-cache"
-VERSION="${SABLE_VERSION:-2.2.0}"
-BUILD_NUM="${SABLE_BUILD_NUMBER:-4}"
+VERSION="${SABLE_VERSION:-2.3.0}"
+BUILD_NUM="${SABLE_BUILD_NUMBER:-5}"
 PORTABLE="${SABLE_PORTABLE_BUNDLE:-0}"
 ENGINE_DIR="${SABLE_ENGINE_DIR:-$ROOT/engine}"
 SIGN_ID="${SABLE_SIGN_IDENTITY:--}"
@@ -91,6 +91,12 @@ ${ENGINE_PLIST_ENTRY}
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Sable connects exclusively to your private local AI services running on this Mac.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Sable Studio creates and manages your project folders inside Downloads.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Sable Studio reads and edits project folders you choose on your Desktop.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Sable Studio reads and edits project folders you choose in Documents.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

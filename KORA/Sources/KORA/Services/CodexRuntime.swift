@@ -43,8 +43,8 @@ enum CodexRuntime {
         You are Sable Studio, an elite local autonomous creative & software engineer and live web browser operator running 100% on-device via Ollama & Apple Silicon MLX.
         Workspace directory: \(workspacePath)\(inspoSection)\(outputSection)
 
-        You have direct access to:
-        1. CODE & TERMINAL TOOLS: list_files, read_file, edit_file, write_file, search_code, run_terminal.
+        You have FULL direct access to:
+        1. FILE, FOLDER & TERMINAL TOOLS: list_files, read_file, write_file, edit_file, create_directory, delete_path, move_path, search_code, run_terminal.
         2. LIVE WEB & BROWSER CURSOR TOOLS: web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract.
         3. VISUAL INSPO & IMAGE CREATION TOOLS: inspect_inspo_image, generate_image.
 
@@ -139,9 +139,10 @@ enum CodexRuntime {
             ),
             schema(
                 name: "list_files",
-                description: "List files and directories inside the local project workspace.",
+                description: "List files and directories inside the local project workspace (or any target directory). Set recursive=true to inspect nested folders.",
                 properties: [
-                    "path": ["type": "string", "description": "Relative directory path ('.' for workspace root)."]
+                    "path": ["type": "string", "description": "Relative or absolute directory path ('.' for workspace root)."],
+                    "recursive": ["type": "boolean", "description": "Whether to recursively list nested subfolders (default false)."]
                 ],
                 required: ["path"]
             ),
@@ -165,12 +166,37 @@ enum CodexRuntime {
             ),
             schema(
                 name: "write_file",
-                description: "Create a new file or overwrite an existing file in the workspace.",
+                description: "Create a new file (automatically creating any missing parent folders) or overwrite an existing file in the workspace.",
                 properties: [
-                    "path": ["type": "string", "description": "Path to file."],
+                    "path": ["type": "string", "description": "Relative or absolute path to file."],
                     "content": ["type": "string", "description": "Full file contents."]
                 ],
                 required: ["path", "content"]
+            ),
+            schema(
+                name: "create_directory",
+                description: "Create a new folder (and any intermediate parent folders) in the workspace or at an absolute path.",
+                properties: [
+                    "path": ["type": "string", "description": "Relative or absolute folder path to create."]
+                ],
+                required: ["path"]
+            ),
+            schema(
+                name: "delete_path",
+                description: "Delete a file or folder (recursively) inside the workspace or at a specified path.",
+                properties: [
+                    "path": ["type": "string", "description": "Relative or absolute path of the file or folder to delete."]
+                ],
+                required: ["path"]
+            ),
+            schema(
+                name: "move_path",
+                description: "Move or rename a file or folder from source to destination.",
+                properties: [
+                    "source": ["type": "string", "description": "Current file or folder path."],
+                    "destination": ["type": "string", "description": "New file or folder path."]
+                ],
+                required: ["source", "destination"]
             ),
             schema(
                 name: "search_code",
@@ -182,7 +208,7 @@ enum CodexRuntime {
             ),
             schema(
                 name: "run_terminal",
-                description: "Run a local zsh command inside the workspace (git, python, swift, npm, tests, etc.).",
+                description: "Run a local zsh command inside the workspace (npm, npx, node, python3, git, swift, mkdir, mv, rm, tests, builds, etc.).",
                 properties: [
                     "command": ["type": "string", "description": "Shell command to run."]
                 ],
@@ -357,14 +383,21 @@ enum CodexRuntime {
 
         case "list_files":
             let rel = arguments["path"]?.stringValue ?? "."
+            let recursive: Bool
+            if case .bool(let b) = arguments["recursive"] { recursive = b } else { recursive = false }
             let target = resolvePath(rel, base: workspaceURL)
             do {
-                let items = try FileManager.default.contentsOfDirectory(atPath: target.path)
-                    .filter { !$0.hasPrefix(".") || $0 == ".env" }
-                    .sorted()
-                let out = items.prefix(100).joined(separator: "\n")
+                let items: [String]
+                if recursive {
+                    items = listRecursive(at: target)
+                } else {
+                    items = try FileManager.default.contentsOfDirectory(atPath: target.path)
+                        .filter { !$0.hasPrefix(".") || $0 == ".env" }
+                        .sorted()
+                }
+                let out = items.prefix(150).joined(separator: "\n")
                 return CodexToolResult(
-                    modelObservation: out.isEmpty ? "(empty directory)" : out,
+                    modelObservation: out.isEmpty ? "(empty directory at \(target.path))" : "Contents of \(target.path):\n\(out)",
                     eventKind: .terminal,
                     eventTitle: "LIST · \(rel)",
                     eventBody: out.isEmpty ? "(empty directory)" : out,
@@ -373,7 +406,7 @@ enum CodexRuntime {
                     modifiedFile: nil
                 )
             } catch {
-                return CodexToolResult(modelObservation: "Error: \(error.localizedDescription)", eventKind: .error, eventTitle: "LIST FILES", eventBody: error.localizedDescription, eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+                return CodexToolResult(modelObservation: "Error listing \(target.path): \(error.localizedDescription)", eventKind: .error, eventTitle: "LIST FILES", eventBody: error.localizedDescription, eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
             }
 
         case "read_file":
@@ -444,9 +477,83 @@ enum CodexRuntime {
                 return CodexToolResult(modelObservation: "Write error: \(error.localizedDescription)", eventKind: .error, eventTitle: "WRITE FILE", eventBody: error.localizedDescription, eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
             }
 
+        case "create_directory":
+            let rel = arguments["path"]?.stringValue ?? ""
+            guard !rel.isEmpty else {
+                return CodexToolResult(modelObservation: "Missing folder path.", eventKind: .error, eventTitle: "CREATE FOLDER", eventBody: "Missing folder path.", eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+            let dirURL = resolvePath(rel, base: workspaceURL)
+            do {
+                try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                return CodexToolResult(
+                    modelObservation: "Created folder at \(dirURL.path).",
+                    eventKind: .codeEdit,
+                    eventTitle: "CREATED FOLDER · \(dirURL.lastPathComponent)",
+                    eventBody: dirURL.path,
+                    eventDetail: dirURL.path,
+                    browserSnapshot: nil,
+                    modifiedFile: nil
+                )
+            } catch {
+                return CodexToolResult(modelObservation: "Create folder error: \(error.localizedDescription)", eventKind: .error, eventTitle: "CREATE FOLDER", eventBody: error.localizedDescription, eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+
+        case "delete_path":
+            let rel = arguments["path"]?.stringValue ?? ""
+            guard !rel.isEmpty else {
+                return CodexToolResult(modelObservation: "Missing path to delete.", eventKind: .error, eventTitle: "DELETE", eventBody: "Missing path.", eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+            let targetURL = resolvePath(rel, base: workspaceURL)
+            let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+            // Safety guard: never allow deleting /, ~, or /Users
+            if targetURL.path == "/" || targetURL.path == home || targetURL.path == "/Users" || targetURL.path == "/Applications" {
+                return CodexToolResult(modelObservation: "Refused to delete protected root path: \(targetURL.path)", eventKind: .error, eventTitle: "DELETE BLOCKED", eventBody: "Protected system/home root cannot be deleted.", eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+            do {
+                try FileManager.default.removeItem(at: targetURL)
+                return CodexToolResult(
+                    modelObservation: "Deleted \(targetURL.path).",
+                    eventKind: .codeEdit,
+                    eventTitle: "DELETED · \(targetURL.lastPathComponent)",
+                    eventBody: "- \(targetURL.path)",
+                    eventDetail: targetURL.path,
+                    browserSnapshot: nil,
+                    modifiedFile: nil
+                )
+            } catch {
+                return CodexToolResult(modelObservation: "Delete error: \(error.localizedDescription)", eventKind: .error, eventTitle: "DELETE", eventBody: error.localizedDescription, eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+
+        case "move_path":
+            let srcRel = arguments["source"]?.stringValue ?? ""
+            let dstRel = arguments["destination"]?.stringValue ?? ""
+            guard !srcRel.isEmpty, !dstRel.isEmpty else {
+                return CodexToolResult(modelObservation: "Missing source or destination path.", eventKind: .error, eventTitle: "MOVE", eventBody: "Missing source or destination.", eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+            let srcURL = resolvePath(srcRel, base: workspaceURL)
+            let dstURL = resolvePath(dstRel, base: workspaceURL)
+            do {
+                try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: dstURL.path) {
+                    try FileManager.default.removeItem(at: dstURL)
+                }
+                try FileManager.default.moveItem(at: srcURL, to: dstURL)
+                return CodexToolResult(
+                    modelObservation: "Moved \(srcURL.path) → \(dstURL.path).",
+                    eventKind: .codeEdit,
+                    eventTitle: "MOVED · \(dstURL.lastPathComponent)",
+                    eventBody: "\(srcURL.path) → \(dstURL.path)",
+                    eventDetail: dstURL.path,
+                    browserSnapshot: nil,
+                    modifiedFile: dstURL.path
+                )
+            } catch {
+                return CodexToolResult(modelObservation: "Move error: \(error.localizedDescription)", eventKind: .error, eventTitle: "MOVE", eventBody: error.localizedDescription, eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+
         case "search_code":
             let q = arguments["query"]?.stringValue ?? ""
-            let out = runShell(executable: "/usr/bin/grep", args: ["-rn", "-I", "--max-count=3", q, "."], cwd: workspaceURL, timeout: 10)
+            let out = runShell(executable: "/usr/bin/grep", args: ["-rn", "-I", "--max-count=3", q, "."], cwd: workspaceURL, timeout: 15)
             let clipped = String(out.prefix(6000))
             return CodexToolResult(
                 modelObservation: clipped.isEmpty ? "No matches for '\(q)'." : clipped,
@@ -460,7 +567,7 @@ enum CodexRuntime {
 
         case "run_terminal":
             let cmd = arguments["command"]?.stringValue ?? ""
-            let out = runShell(executable: "/bin/zsh", args: ["-lc", cmd], cwd: workspaceURL, timeout: 30)
+            let out = runShell(executable: "/bin/zsh", args: ["-lc", cmd], cwd: workspaceURL, timeout: 120)
             let clipped = String(out.prefix(8000))
             return CodexToolResult(
                 modelObservation: clipped.isEmpty ? "(command exited with no output)" : clipped,
@@ -636,6 +743,23 @@ enum CodexRuntime {
         }
     }
 
+    private static func listRecursive(at target: URL) -> [String] {
+        var found: [String] = []
+        if let enumerator = FileManager.default.enumerator(
+            at: target,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let url as URL in enumerator {
+                let relPath = url.path.replacingOccurrences(of: target.path + "/", with: "")
+                if relPath.contains("node_modules/") || relPath.hasPrefix(".git/") { continue }
+                found.append(relPath)
+                if found.count >= 180 { break }
+            }
+        }
+        return found.sorted()
+    }
+
     private static func resolvePath(_ path: String, base: URL) -> URL {
         if path.hasPrefix("/") || path.hasPrefix("~") {
             return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
@@ -644,10 +768,43 @@ enum CodexRuntime {
     }
 
     private static func runShell(executable: String, args: [String], cwd: URL, timeout: TimeInterval) -> String {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: cwd.path) {
+            try? fm.createDirectory(at: cwd, withIntermediateDirectories: true)
+        }
+
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = args
         proc.currentDirectoryURL = cwd
+
+        // Ensure Finder-launched Sable.app has full developer PATH (node, npm, npx, python3, uv, brew, git, bun, nvm)
+        var env = ProcessInfo.processInfo.environment
+        let home = fm.homeDirectoryForCurrentUser.path
+        env["HOME"] = home
+        var pathParts = [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "\(home)/.local/bin",
+            "\(home)/.cargo/bin",
+            "\(home)/.bun/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.asdf/shims",
+            "\(home)/.fnm/current/bin"
+        ]
+        // Include latest nvm node version if installed
+        let nvmRoot = "\(home)/.nvm/versions/node"
+        if let versions = try? fm.contentsOfDirectory(atPath: nvmRoot).sorted(), let latest = versions.last {
+            pathParts.insert("\(nvmRoot)/\(latest)/bin", at: 0)
+        }
+        if let existingPath = env["PATH"], !existingPath.isEmpty {
+            pathParts.append(existingPath)
+        }
+        pathParts.append(contentsOf: ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+        env["PATH"] = pathParts.joined(separator: ":")
+        proc.environment = env
+
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = pipe
@@ -656,6 +813,10 @@ enum CodexRuntime {
         while proc.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         if proc.isRunning { proc.terminate(); return "Command timed out after \(Int(timeout))s." }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8) ?? ""
+        let out = String(data: data, encoding: .utf8) ?? ""
+        if proc.terminationStatus != 0 && out.isEmpty {
+            return "(command exited with status \(proc.terminationStatus))"
+        }
+        return out
     }
 }

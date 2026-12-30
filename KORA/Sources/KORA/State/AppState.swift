@@ -2604,7 +2604,7 @@ final class AppState {
                     taskId: task.id,
                     inspoImagePaths: allContextImages,
                     modelsSnapshot: liveModelsSnapshot,
-                    maxSteps: 6,
+                    maxSteps: 14,
                     emitFinalAnswerEvent: false
                 )
                 let taskDt = Date().timeIntervalSince(taskStart)
@@ -2647,25 +2647,29 @@ final class AppState {
             }
             persistVault()
 
-            // PHASE 3: Crisp Summary of what was built / updated this round
+            // PHASE 3: Crisp Summary grounded in REAL files actually on disk (never hallucinated!)
             if !Task.isCancelled && !newHandoffsThisRun.isEmpty {
                 activeCodexAgentName = "Lead Architect"
                 activeCodexAgentSpecialty = "WRAPPING UP"
                 activeCodexTaskId = nil
-                activeCodexLiveAction = "Summarizing completed work…"
+                activeCodexLiveAction = "Verifying files on disk & summarizing…"
                 let synthStart = Date()
                 let handoffsText = newHandoffsThisRun.map { "### \($0.taskId) (\($0.fromAgent))\n\($0.summary)" }.joined(separator: "\n\n")
+                let realFilesOnDisk = scanRealWorkspaceFiles(workspace)
+                let realFilesBlock = realFilesOnDisk.isEmpty
+                    ? "(Folder is currently empty — 0 files on disk)"
+                    : realFilesOnDisk.joined(separator: "\n")
                 let synthPayload: [String: Any] = [
                     "model": liveModel,
                     "stream": false,
                     "messages": [
                         [
                             "role": "system",
-                            "content": "You are Sable Studio Lead Architect. Give the user a clean, concise, well-formatted summary of what was just built or updated, citing exact files created/modified in their project folder and any generated images."
+                            "content": "You are Sable Studio Lead Architect. Give the user a clean, concise, truthful summary of what was built or updated. CRITICAL: ONLY cite files that appear in REAL FILES ON DISK below — NEVER invent or claim files that are not actually on disk!"
                         ],
                         [
                             "role": "user",
-                            "content": "USER REQUEST: \(goal)\nPROJECT FOLDER: \(workspace)\n\nCOMPLETED STEPS:\n\(handoffsText)"
+                            "content": "USER REQUEST: \(goal)\nPROJECT FOLDER: \(workspace)\n\nREAL FILES ON DISK RIGHT NOW:\n\(realFilesBlock)\n\nCOMPLETED STEPS:\n\(handoffsText)"
                         ]
                     ]
                 ]
@@ -2697,6 +2701,25 @@ final class AppState {
         }
     }
 
+    private func scanRealWorkspaceFiles(_ workspace: String) -> [String] {
+        guard !workspace.isEmpty else { return [] }
+        let rootURL = URL(fileURLWithPath: workspace)
+        var results: [String] = []
+        if let enumerator = FileManager.default.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let url as URL in enumerator {
+                let rel = url.path.replacingOccurrences(of: rootURL.path + "/", with: "")
+                if rel.contains("node_modules/") || rel.hasPrefix(".git/") { continue }
+                results.append(rel)
+                if results.count >= 80 { break }
+            }
+        }
+        return results.sorted()
+    }
+
     private func humanActionLabel(for toolName: String, arguments: [String: JSONValue]) -> String {
         switch toolName {
         case "write_file":
@@ -2705,6 +2728,15 @@ final class AppState {
         case "edit_file":
             let f = arguments["path"]?.stringValue ?? "file"
             return "Updating \(URL(fileURLWithPath: f).lastPathComponent)…"
+        case "create_directory":
+            let f = arguments["path"]?.stringValue ?? "folder"
+            return "Creating folder \(URL(fileURLWithPath: f).lastPathComponent)…"
+        case "delete_path":
+            let f = arguments["path"]?.stringValue ?? "item"
+            return "Deleting \(URL(fileURLWithPath: f).lastPathComponent)…"
+        case "move_path":
+            let f = arguments["destination"]?.stringValue ?? "item"
+            return "Moving to \(URL(fileURLWithPath: f).lastPathComponent)…"
         case "read_file":
             let f = arguments["path"]?.stringValue ?? "file"
             return "Reading \(URL(fileURLWithPath: f).lastPathComponent)…"
@@ -2753,6 +2785,8 @@ final class AppState {
         emitFinalAnswerEvent: Bool
     ) async -> String {
         var finalOutput = ""
+        var executedAnyTool = false
+        var nudgedOnce = false
 
         for step in 1...maxSteps {
             if Task.isCancelled { break }
@@ -2762,7 +2796,12 @@ final class AppState {
                     "model": model,
                     "messages": thread,
                     "tools": schemas,
-                    "stream": false
+                    "stream": false,
+                    "options": [
+                        "num_ctx": 32768,
+                        "num_predict": 4096,
+                        "temperature": 0.3
+                    ]
                 ]
                 let payloadData = try JSONSerialization.data(withJSONObject: reqPayload)
                 let resp = try await OllamaClient.shared.agentTurn(payloadData: payloadData)
@@ -2789,7 +2828,19 @@ final class AppState {
                 }
 
                 if toolCalls.isEmpty {
-                    finalOutput = resp.content.isEmpty ? "(Completed)" : resp.content
+                    let trimmed = resp.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    // If the agent didn't execute ANY tool yet and returned empty output, nudge it once to actually run tools!
+                    if !executedAnyTool && !nudgedOnce && (trimmed.isEmpty || trimmed.count < 40) {
+                        nudgedOnce = true
+                        thread.append(["role": "assistant", "content": trimmed])
+                        thread.append([
+                            "role": "user",
+                            "content": "You have NOT executed any tool calls yet. You have FULL permission to call list_files, create_directory, write_file, edit_file, delete_path, move_path, and run_terminal inside \(workspace). Call the appropriate tool(s) NOW to actually create or update the files on disk."
+                        ])
+                        continue
+                    }
+
+                    finalOutput = trimmed.isEmpty ? "(Completed)" : resp.content
                     if emitFinalAnswerEvent {
                         appendCodexEvent(
                             sessionId: sessionId,
@@ -2806,6 +2857,8 @@ final class AppState {
                     }
                     break
                 }
+
+                executedAnyTool = true
 
                 var assistantObj: [String: Any] = ["role": "assistant", "content": resp.content]
                 var serializedCalls: [[String: Any]] = []

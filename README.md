@@ -4,7 +4,7 @@
 
 ---
 
-## Easiest Install & Update (Latest `v2.2.0` — One Command)
+## Easiest Install & Update (Latest `v2.3.0` — One Command)
 
 Works on **any** Apple Silicon Mac (fresh install **or** update — **no Homebrew or Xcode needed**, automatically installs & connects Ollama + the Apple Silicon engine, clears macOS Gatekeeper warnings, and keeps 100% of your downloaded AI models & history):
 
@@ -16,9 +16,9 @@ curl -fsSL https://raw.githubusercontent.com/AbrahamM007/sable/main/install.sh |
 
 ## Or Download the Decorated macOS Installer (`.dmg`)
 
-### **[Download Sable v2.2.0 for Apple Silicon (.dmg)](https://github.com/AbrahamM007/sable/raw/main/releases/Sable-2.2.0-AppleSilicon.dmg)**
+### **[Download Sable v2.3.0 for Apple Silicon (.dmg)](https://github.com/AbrahamM007/sable/raw/main/releases/Sable-2.3.0-AppleSilicon.dmg)**
 
-1. Open **`Sable-2.2.0-AppleSilicon.dmg`** and drag **Sable** into **Applications**.
+1. Open **`Sable-2.3.0-AppleSilicon.dmg`** and drag **Sable** into **Applications**.
 2. If macOS shows a Gatekeeper warning (until notarized with an Apple Developer ID), run once in Terminal:
    ```zsh
    xattr -cr /Applications/Sable.app && open /Applications/Sable.app
@@ -35,7 +35,8 @@ curl -fsSL https://raw.githubusercontent.com/AbrahamM007/sable/main/install.sh |
 
 | Version | Status | Download | Highlights |
 | :--- | :--- | :--- | :--- |
-| **[`v2.2.0`](https://github.com/AbrahamM007/sable/releases/tag/v2.2.0)** | **Latest · Best** | [Sable-2.2.0-AppleSilicon.dmg](https://github.com/AbrahamM007/sable/raw/main/releases/Sable-2.2.0-AppleSilicon.dmg) | **Unified Single-Screen Studio** with a dedicated **Project Context** panel (bullet breakdown + all sent images + deliverables), **smart incremental follow-ups** (never redoes completed tasks!), **auto-created project folders in `~/Downloads`** (or pick any existing folder), live active working indicator, **bulletproof Ollama auto-connect & in-app one-click setup**, and a zero-dependency `curl \| zsh` installer. |
+| **[`v2.3.0`](https://github.com/AbrahamM007/sable/releases/tag/v2.3.0)** | **Latest · Best** | [Sable-2.3.0-AppleSilicon.dmg](https://github.com/AbrahamM007/sable/raw/main/releases/Sable-2.3.0-AppleSilicon.dmg) | **Full Codeium-grade Studio filesystem & terminal engine**: every Studio specialist is now armed with `list_files` (recursive), `read_file`, `write_file`, `edit_file`, `create_directory`, `delete_path`, `move_path`, `search_code`, and full-PATH `run_terminal` (`node`/`npm`/`npx`/`python3`/`git`/`uv`, 120s timeout), macOS Downloads/Desktop/Documents folder permission descriptions, real-disk summary grounding (zero hallucinated files), and expanded 32k tool context. |
+| **[`v2.2.0`](https://github.com/AbrahamM007/sable/releases/tag/v2.2.0)** | Previous | Source tag | Unified Single-Screen Studio, Project Context panel, smart incremental follow-ups, auto-created Downloads folders, bulletproof Ollama auto-connect, and zero-dependency `curl \| zsh` installer. |
 | **[`v2.1.0`](https://github.com/AbrahamM007/sable/releases/tag/v2.1.0)** | Previous | Source tag | Unlimited inspo images in Studio & Imagine, silent auto-routing across all tabs, and decorated Wood-on-Concrete DMG installer. |
 | **[`v2.0.0`](https://github.com/AbrahamM007/sable/releases/tag/v2.0.0)** | Previous | Source tag | Initial Sable release with Ask, Studio, Imagine, Motion, Helpers, and Library. |
 

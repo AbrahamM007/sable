@@ -14,16 +14,25 @@ struct FollowUpPlanResult: Sendable {
 }
 
 enum CodexOrchestrator {
+    /// Core filesystem, folder, terminal & visual tools ALWAYS armed on EVERY Studio specialist (just like Codeium/Windsurf!)
+    static let coreWorkspaceTools: [String] = [
+        "list_files", "read_file", "write_file", "edit_file",
+        "create_directory", "delete_path", "move_path",
+        "search_code", "run_terminal", "inspect_inspo_image", "generate_image"
+    ]
+
     static let allToolNames: [String] = [
         "web_search", "browser_open", "browser_move_cursor", "browser_click",
         "browser_type", "browser_scroll", "browser_extract",
-        "list_files", "read_file", "edit_file", "write_file", "search_code", "run_terminal",
-        "inspect_inspo_image", "generate_image"
+        "list_files", "read_file", "edit_file", "write_file",
+        "create_directory", "delete_path", "move_path",
+        "search_code", "run_terminal", "inspect_inspo_image", "generate_image"
     ]
 
+    /// Every specialist ALWAYS receives full file/folder/terminal permissions plus any extra specialty tools (browser/web).
     static func toolSchemas(filteredBy allowed: [String]) -> [[String: Any]] {
-        let allowedSet = Set(allowed.map { $0.lowercased() })
-        guard !allowedSet.isEmpty else { return CodexRuntime.toolSchemas }
+        var allowedSet = Set(coreWorkspaceTools.map { $0.lowercased() })
+        for t in allowed { allowedSet.insert(t.lowercased()) }
         let matched = CodexRuntime.toolSchemas.filter { item in
             guard let fn = item["function"] as? [String: Any],
                   let name = fn["name"] as? String else { return false }
@@ -87,13 +96,12 @@ enum CodexOrchestrator {
         INSTRUCTIONS: \(task.description)
 
         EXECUTION RULES:
-        - STRICTLY honor how the user asked for the output (exact format, aesthetic, structure, file type, or visual style). Never ignore the user's explicit output instructions.
+        - You have FULL direct read/write/create/delete/move/terminal permissions inside `\(workspacePath)` (and anywhere the user specifies). ACTUALLY CALL `write_file`, `edit_file`, `create_directory`, `delete_path`, `move_path`, `list_files`, and `run_terminal` right now — NEVER just describe what you would do and NEVER say you lack file tools!
+        - STRICTLY honor how the user asked for the output (exact format, folder, framework, aesthetic, structure, or visual style).
+        - When building a website or app (React, Vite, HTML/CSS/JS, Python, Swift, etc.), create EVERY required file on disk (`package.json`, `index.html`, `src/...`, etc.) using `write_file` / `create_directory` / `run_terminal` and verify the files actually exist on disk with `list_files` before finishing!
         - When user inspiration images are attached, draw directly from their colors, layout rhythm, typography, lighting, textures, and mood. Call `inspect_inspo_image` (passing `image_index` 1..\(max(1, inspoImagePaths.count))) whenever you want closer visual details from a specific inspo photo.
         - If the user wants generated visual artwork/images inspired by the moodboard, invoke `generate_image` (with `use_inspo_images: true`) directly on Apple Silicon!
-        - Use your armed local Code, Terminal, Web Search, and Live Chromium Browser tools directly to accomplish your task—do not just describe what you would do.
-        - When browsing websites, use web_search -> browser_open -> browser_move_cursor/browser_click/browser_type -> browser_extract to inspect and gather real data.
-        - When coding, inspect files first, make clean edits or create files, and test them with run_terminal.
-        - When finished, output a crisp, concrete handoff summary stating exact files created/modified, images generated, data extracted, and key findings for the next specialist agent.
+        - When finished, output a truthful, concrete handoff summary stating ONLY the exact files you actually created/modified on disk and commands you ran.
         """
     }
 
@@ -124,7 +132,7 @@ enum CodexOrchestrator {
         You may reuse matching agents from the Agent Vault AND you should INVENT bespoke new specialist agents whenever the mission needs domain expertise (for example: "Visual Art Director", "UI Design Architect", "AI/ML Engineer", "Web Recon Specialist", "Systems QA Verifier", "Creative Strategist", etc.).
 
         Available tools you can assign to specialists:
-        web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract, list_files, read_file, edit_file, write_file, search_code, run_terminal, inspect_inspo_image, generate_image
+        list_files, read_file, write_file, edit_file, create_directory, delete_path, move_path, search_code, run_terminal, inspect_inspo_image, generate_image, web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract
 
         Respond ONLY with valid JSON matching this exact schema:
         {
@@ -249,7 +257,7 @@ enum CodexOrchestrator {
         4. Strongly prefer reusing the existing assembled team members listed below. Only invent a new specialist if the follow-up requires a genuinely new skill nobody on the team has.
 
         Available tools:
-        web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract, list_files, read_file, edit_file, write_file, search_code, run_terminal, inspect_inspo_image, generate_image
+        list_files, read_file, write_file, edit_file, create_directory, delete_path, move_path, search_code, run_terminal, inspect_inspo_image, generate_image, web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract
 
         Respond ONLY with valid JSON matching this exact schema:
         {
@@ -469,6 +477,14 @@ enum CodexOrchestrator {
     private static func pickBestExistingAgent(for goal: String, team: [VaultAgent], vault: [VaultAgent]) -> VaultAgent? {
         let lower = goal.lowercased()
         let pool = team.isEmpty ? vault : team
+        if lower.contains("react") || lower.contains("website") || lower.contains("file") || lower.contains("folder") || lower.contains("code") || lower.contains("app") || lower.contains("html") || lower.contains("build") {
+            if let hit = pool.first(where: {
+                let s = ($0.specialty + " " + $0.name).lowercased()
+                return s.contains("eng") || s.contains("dev") || s.contains("design") || s.contains("builder") || s.contains("ml") || s.contains("code")
+            }) {
+                return hit
+            }
+        }
         if lower.contains("design") || lower.contains("style") || lower.contains("color") || lower.contains("ui") || lower.contains("pretty") || lower.contains("image") {
             if let hit = pool.first(where: { $0.specialty.lowercased().contains("design") || $0.name.lowercased().contains("design") || $0.name.lowercased().contains("art") }) {
                 return hit
@@ -484,7 +500,8 @@ enum CodexOrchestrator {
                 return hit
             }
         }
-        return pool.first
+        // Prefer non-web-recon agents by default so coding/file edits aren't routed to a browser-only persona
+        return pool.first(where: { !$0.specialty.lowercased().contains("web") }) ?? pool.first
     }
 
     private static func listWorkspaceSummary(_ workspacePath: String) -> String {

@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 
-VERSION="2.2.0"
+VERSION="2.3.0"
 REPO_URL="https://github.com/AbrahamM007/sable.git"
 DMG_URL="https://github.com/AbrahamM007/sable/raw/main/releases/Sable-${VERSION}-AppleSilicon.dmg"
 ENGINE_DIR="$HOME/Library/Application Support/Sable/engine"
