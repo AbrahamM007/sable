@@ -15,7 +15,7 @@ struct CommandPaletteView: View {
     }
 
     private var actions: [ActionItem] {
-        var list: [ActionItem] = [
+        let list: [ActionItem] = [
             ActionItem(id: "studio.chat",   title: "Ask", subtitle: "Everyday conversation, visuals & documents", symbol: "bubble.left", shortcut: "⌘1") {
                 state.activeStudio = .chat
             },
@@ -53,19 +53,6 @@ struct CommandPaletteView: View {
             },
         ]
 
-        for m in state.ollamaModels {
-            list.append(ActionItem(
-                id: "model.\(m.name)",
-                title: "Use Model · \(m.name)",
-                subtitle: String(format: "%.1f GB · %@", m.sizeGB, m.parameterSize),
-                symbol: "cube",
-                shortcut: ""
-            ) {
-                state.selectedChatModel = m.name
-                state.notify("Active LLM: \(m.name)")
-            })
-        }
-
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return list }
         return list.filter {
@@ -84,7 +71,7 @@ struct CommandPaletteView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 13))
                         .foregroundStyle(KORATheme.inkMuted)
-                    TextField("Jump to studio, model, or command…", text: $query)
+                    TextField("Jump to space or command…", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14))
                         .foregroundStyle(KORATheme.inkPrimary)

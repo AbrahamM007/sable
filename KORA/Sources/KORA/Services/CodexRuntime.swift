@@ -8,17 +8,51 @@ struct CodexToolResult: Sendable {
     let eventDetail: String
     let browserSnapshot: BrowserSnapshot?
     let modifiedFile: String?
+    var generatedImagePath: String? = nil
 }
 
 enum CodexRuntime {
-    static func systemPrompt(workspacePath: String) -> String {
+    static func systemPrompt(
+        workspacePath: String,
+        inspoImagePaths: [String] = [],
+        visualInspoBrief: String = "",
+        outputDirective: String = ""
+    ) -> String {
+        var inspoSection = ""
+        if !inspoImagePaths.isEmpty {
+            let fileList = inspoImagePaths.enumerated().map { idx, p in
+                "  [\(idx + 1)] \(URL(fileURLWithPath: p).lastPathComponent) — \(p)"
+            }.joined(separator: "\n")
+            inspoSection = """
+
+            USER INSPIRATION IMAGES (\(inspoImagePaths.count) attached — USE AS VISUAL INSPO):
+            \(fileList)
+
+            \(visualInspoBrief)
+            """
+        }
+
+        let trimmedDirective = outputDirective.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outputSection = trimmedDirective.isEmpty ? "" : """
+
+        STRICT USER OUTPUT INSTRUCTIONS (FOLLOW EXACTLY):
+        \(trimmedDirective)
         """
-        You are KORA CODEX, an elite local autonomous software engineer and live web browser operator running 100% on-device via Ollama.
-        Workspace directory: \(workspacePath)
+
+        return """
+        You are Sable Studio, an elite local autonomous creative & software engineer and live web browser operator running 100% on-device via Ollama & Apple Silicon MLX.
+        Workspace directory: \(workspacePath)\(inspoSection)\(outputSection)
 
         You have direct access to:
         1. CODE & TERMINAL TOOLS: list_files, read_file, edit_file, write_file, search_code, run_terminal.
         2. LIVE WEB & BROWSER CURSOR TOOLS: web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract.
+        3. VISUAL INSPO & IMAGE CREATION TOOLS: inspect_inspo_image, generate_image.
+
+        HOW TO USE INSPIRATION IMAGES & HONOR OUTPUT INSTRUCTIONS:
+        - STRICTLY produce the output exactly how the user instructed (format, style, aesthetic, file type, or generated visuals).
+        - Draw colors, mood, composition, typography, materials, and visual direction directly from the user's attached inspiration images.
+        - Call `inspect_inspo_image` (by 1-based `image_index` or `path`) whenever you need closer visual details from any specific inspo image.
+        - Call `generate_image` (with `use_inspo_images: true`) whenever the user wants you to create or output images inspired by their attached moodboard!
 
         HOW TO OPERATE WEBSITES LIKE A PRO:
         - Use `web_search` to discover relevant URLs, then `browser_open` to view any website in the live Chromium browser.
@@ -29,7 +63,7 @@ enum CodexRuntime {
 
         HOW TO CODE LIKE CODEX:
         - Inspect files before editing (`list_files`, `read_file`, `search_code`), make surgical edits (`edit_file` or `write_file`), and verify your changes by running commands/tests via `run_terminal`.
-        - Be concise, accurate, and show concrete results (extracted data, file paths, or verified outputs).
+        - Be concise, accurate, and show concrete results (extracted data, file paths, generated images, or verified outputs).
         """
     }
 
@@ -154,6 +188,27 @@ enum CodexRuntime {
                 ],
                 required: ["command"]
             ),
+            schema(
+                name: "inspect_inspo_image",
+                description: "Closely inspect one of the user's attached inspiration images (by 1-based image_index or file path) to answer a specific visual design, color, layout, typography, or style question.",
+                properties: [
+                    "image_index": ["type": "integer", "description": "1-based index of the attached inspiration image (e.g. 1, 2, 3…)."],
+                    "path": ["type": "string", "description": "Optional explicit file path to an image."],
+                    "question": ["type": "string", "description": "Specific visual detail you want extracted from this inspiration image."]
+                ],
+                required: ["question"]
+            ),
+            schema(
+                name: "generate_image",
+                description: "Generate a studio-quality image locally on Apple Silicon MLX, optionally conditioned on the user's attached inspiration images as visual inspo.",
+                properties: [
+                    "prompt": ["type": "string", "description": "Detailed description of the exact image to generate, following the user's instructions and visual style."],
+                    "width": ["type": "integer", "description": "Image width in pixels (default 1024)."],
+                    "height": ["type": "integer", "description": "Image height in pixels (default 1024)."],
+                    "use_inspo_images": ["type": "boolean", "description": "Whether to condition generation on the user's attached inspiration images (default true)."]
+                ],
+                required: ["prompt"]
+            ),
         ]
     }
 
@@ -194,7 +249,11 @@ enum CodexRuntime {
     static func executeTool(
         name: String,
         arguments: [String: JSONValue],
-        workspacePath: String
+        workspacePath: String,
+        inspoImagePaths: [String] = [],
+        ollamaModels: [OllamaModelInfo] = [],
+        preferredModel: String = "",
+        onGeneratedImage: (@Sendable (GeneratedImageResult, String) async -> Void)? = nil
     ) async -> CodexToolResult {
         let workspaceURL = URL(fileURLWithPath: (workspacePath as NSString).expandingTildeInPath)
 
@@ -412,6 +471,102 @@ enum CodexRuntime {
                 browserSnapshot: nil,
                 modifiedFile: nil
             )
+
+        case "inspect_inspo_image":
+            let question = arguments["question"]?.stringValue ?? "Describe the visual style, colors, layout, and key inspiration details."
+            let idx = intArg(arguments["image_index"])
+            let explicitPath = arguments["path"]?.stringValue
+            let targetPath: String?
+            if let explicitPath, !explicitPath.isEmpty {
+                targetPath = resolvePath(explicitPath, base: workspaceURL).path
+            } else if let idx, idx >= 1, idx <= inspoImagePaths.count {
+                targetPath = inspoImagePaths[idx - 1]
+            } else {
+                targetPath = inspoImagePaths.first
+            }
+
+            guard let imgPath = targetPath else {
+                return CodexToolResult(
+                    modelObservation: "No inspiration image is attached at that index.",
+                    eventKind: .error,
+                    eventTitle: "INSPECT INSPO IMAGE",
+                    eventBody: "No inspiration image found to inspect.",
+                    eventDetail: "",
+                    browserSnapshot: nil,
+                    modifiedFile: nil
+                )
+            }
+
+            let analysis = await VisionInspoService.inspectSingleImage(
+                path: imgPath,
+                question: question,
+                ollamaModels: ollamaModels,
+                preferredModel: preferredModel
+            )
+            return CodexToolResult(
+                modelObservation: analysis,
+                eventKind: .inspoBrief,
+                eventTitle: "INSPECTED · \(URL(fileURLWithPath: imgPath).lastPathComponent)",
+                eventBody: analysis,
+                eventDetail: question,
+                browserSnapshot: nil,
+                modifiedFile: nil,
+                generatedImagePath: imgPath
+            )
+
+        case "generate_image":
+            let prompt = arguments["prompt"]?.stringValue ?? ""
+            guard !prompt.isEmpty else {
+                return CodexToolResult(modelObservation: "Empty image prompt.", eventKind: .error, eventTitle: "GENERATE IMAGE", eventBody: "Empty prompt.", eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+            let width = intArg(arguments["width"]) ?? 1024
+            let height = intArg(arguments["height"]) ?? 1024
+            let useInspo: Bool
+            if case .bool(let b) = arguments["use_inspo_images"] { useInspo = b } else { useInspo = !inspoImagePaths.isEmpty }
+            let refs = useInspo ? inspoImagePaths : []
+
+            await OllamaClient.shared.unloadAllModels()
+            let ready = await MediaEngineClient.shared.ensureRunning()
+            guard ready else {
+                return CodexToolResult(modelObservation: "Local MLX media engine is offline.", eventKind: .error, eventTitle: "GENERATE IMAGE", eventBody: "Local MLX media engine offline.", eventDetail: "", browserSnapshot: nil, modifiedFile: nil)
+            }
+            do {
+                let res = try await MediaEngineClient.shared.generateImage(
+                    modelId: "flux2-klein-4b",
+                    prompt: prompt,
+                    width: width,
+                    height: height,
+                    steps: 4,
+                    guidance: 1.0,
+                    seed: nil,
+                    imagePaths: refs,
+                    imageStrength: 0.55,
+                    referenceMode: "inspo"
+                ) { _ in }
+                await onGeneratedImage?(res, prompt)
+                await MediaEngineClient.shared.unloadAll()
+                let refNote = refs.isEmpty ? "" : " using \(refs.count) inspo image(s)"
+                return CodexToolResult(
+                    modelObservation: "Generated image saved at \(res.path) (\(res.width)×\(res.height), \(String(format: "%.1fs", res.durationSec)))\(refNote).",
+                    eventKind: .generatedImage,
+                    eventTitle: "GENERATED IMAGE\(refs.isEmpty ? "" : " · \(refs.count) INSPO")",
+                    eventBody: prompt,
+                    eventDetail: "\(res.width)×\(res.height) · \(String(format: "%.1fs", res.durationSec))",
+                    browserSnapshot: nil,
+                    modifiedFile: res.path,
+                    generatedImagePath: res.path
+                )
+            } catch {
+                return CodexToolResult(
+                    modelObservation: "Image generation failed: \(error.localizedDescription)",
+                    eventKind: .error,
+                    eventTitle: "GENERATE IMAGE FAILED",
+                    eventBody: error.localizedDescription,
+                    eventDetail: "",
+                    browserSnapshot: nil,
+                    modifiedFile: nil
+                )
+            }
 
         default:
             return CodexToolResult(modelObservation: "Unknown tool: \(name)", eventKind: .error, eventTitle: "UNKNOWN TOOL", eventBody: name, eventDetail: "", browserSnapshot: nil, modifiedFile: nil)

@@ -7,7 +7,6 @@ struct ChatStudioView: View {
     @Namespace private var modeNS
     @State private var showHistoryDrawer: Bool = false
     @State private var showSystemPromptPopover: Bool = false
-    @State private var showAutoPoolPopover: Bool = false
     @State private var isDropTargeted: Bool = false
     @FocusState private var isComposerFocused: Bool
 
@@ -155,36 +154,6 @@ struct ChatStudioView: View {
                 .overlay(Capsule().strokeBorder(showHistoryDrawer ? Color.clear : KORATheme.hairline, lineWidth: 1))
             }
             .buttonStyle(.plain)
-
-            // Automatic Multi-Model Pool Indicator (Zero Manual Picking!)
-            Button {
-                showAutoPoolPopover.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(state.ollamaOnline ? KORATheme.statusEmerald : KORATheme.alertCrimson)
-                        .frame(width: 6, height: 6)
-                    let count = state.chatCapableModels.count
-                    Text(count > 1 ? "Auto · \(count) models" : "Auto")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(KORATheme.inkPrimary)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(KORATheme.inkMuted)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(KORATheme.graphite.opacity(0.90)))
-                .overlay(Capsule().strokeBorder(KORATheme.hairline, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .popover(isPresented: $showAutoPoolPopover, arrowEdge: .bottom) {
-                AutoModelPoolPopover {
-                    showAutoPoolPopover = false
-                    withAnimation(KORATheme.springFluid) { state.activeStudio = .vault }
-                }
-                .environment(state)
-            }
 
             Button {
                 showSystemPromptPopover.toggle()
@@ -456,7 +425,7 @@ struct ChatStudioView: View {
                                     .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
                                     .foregroundStyle(selected ? Color(red: 0.99, green: 0.98, blue: 0.96) : KORATheme.inkPrimary)
                                     .lineLimit(1)
-                                Text(conv.modelName)
+                                Text(conv.messages.isEmpty ? "Empty" : "\(conv.messages.count) message\(conv.messages.count == 1 ? "" : "s")")
                                     .font(.system(size: 10))
                                     .foregroundStyle(selected ? Color.white.opacity(0.65) : KORATheme.inkMuted)
                                     .lineLimit(1)
@@ -797,13 +766,6 @@ private struct ChatMessageSlab: View {
                         .padding(.vertical, 3)
                         .background(Capsule().fill(mode == .highReasoning ? KORATheme.tileOak.opacity(0.75) : KORATheme.plasterTint))
                     }
-                    if let m = message.modelName {
-                        let reasonSuffix = message.routingReason.map { " · \($0)" } ?? ""
-                        Text("Auto: \(m)\(reasonSuffix)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(KORATheme.inkMuted)
-                            .lineLimit(1)
-                    }
                     Spacer()
 
                     Button {
@@ -951,64 +913,6 @@ private struct ChatMessageSlab: View {
             .padding(22)
             .monolithCard(radius: 24, fill: KORATheme.graphite, elevated: true)
         }
-    }
-}
-
-private struct AutoModelPoolPopover: View {
-    @Environment(AppState.self) private var state
-    let onOpenLibrary: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Automatic routing")
-                    .font(KORATheme.serif(18, weight: .regular))
-                    .foregroundStyle(KORATheme.inkPrimary)
-                Text("Sable automatically picks the best local model on your Mac for every message based on Instant or Deep mode and your task.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(KORATheme.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Ready in your pool (\(state.chatCapableModels.count))")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(KORATheme.inkMuted)
-
-                ForEach(state.chatCapableModels) { model in
-                    HStack(spacing: 8) {
-                        Circle().fill(KORATheme.statusEmerald).frame(width: 6, height: 6)
-                        Text(model.name)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(KORATheme.inkPrimary)
-                        Spacer()
-                        Text(String(format: "%.1f GB", model.sizeGB))
-                            .font(.system(size: 11))
-                            .monospacedDigit()
-                            .foregroundStyle(KORATheme.inkMuted)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(KORATheme.plasterTint))
-                }
-            }
-
-            HStack {
-                if state.missingModelsCount > 0 {
-                    Text("\(state.missingModelsCount) more available")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(KORATheme.inkMuted)
-                }
-                Spacer()
-                Button("Open Library") {
-                    onOpenLibrary()
-                }
-                .buttonStyle(MonolithButtonStyle(prominent: true, compact: true))
-            }
-        }
-        .padding(18)
-        .frame(width: 310)
-        .background(KORATheme.graphite)
     }
 }
 

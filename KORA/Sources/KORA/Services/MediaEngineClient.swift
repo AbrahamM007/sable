@@ -195,8 +195,10 @@ actor MediaEngineClient {
         steps: Int,
         guidance: Double,
         seed: Int?,
-        imagePath: String?,
-        imageStrength: Double,
+        imagePath: String? = nil,
+        imagePaths: [String] = [],
+        imageStrength: Double = 0.55,
+        referenceMode: String = "inspo",
         onEvent: @escaping @Sendable (MediaProgressEvent) async -> Void
     ) async throws -> GeneratedImageResult {
         var payload: [String: Any] = [
@@ -206,10 +208,17 @@ actor MediaEngineClient {
             "height": height,
             "steps": steps,
             "guidance": guidance,
-            "image_strength": imageStrength
+            "image_strength": imageStrength,
+            "reference_mode": referenceMode
         ]
         if let seed { payload["seed"] = seed }
-        if let imagePath, !imagePath.isEmpty { payload["image_path"] = imagePath }
+        if !imagePaths.isEmpty {
+            payload["image_paths"] = imagePaths
+            payload["image_path"] = imagePaths.first
+        } else if let imagePath, !imagePath.isEmpty {
+            payload["image_path"] = imagePath
+            payload["image_paths"] = [imagePath]
+        }
 
         let finalEvent = try await streamSSE(path: "generate/image", payload: payload, onEvent: onEvent)
         guard let result = finalEvent.imageResult else {

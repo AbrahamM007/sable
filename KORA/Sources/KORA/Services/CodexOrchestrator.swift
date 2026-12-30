@@ -9,7 +9,8 @@ enum CodexOrchestrator {
     static let allToolNames: [String] = [
         "web_search", "browser_open", "browser_move_cursor", "browser_click",
         "browser_type", "browser_scroll", "browser_extract",
-        "list_files", "read_file", "edit_file", "write_file", "search_code", "run_terminal"
+        "list_files", "read_file", "edit_file", "write_file", "search_code", "run_terminal",
+        "inspect_inspo_image", "generate_image"
     ]
 
     static func toolSchemas(filteredBy allowed: [String]) -> [[String: Any]] {
@@ -23,7 +24,16 @@ enum CodexOrchestrator {
         return matched.isEmpty ? CodexRuntime.toolSchemas : matched
     }
 
-    static func specialistSystemPrompt(agent: VaultAgent, workspacePath: String, plan: CodexDevPlan, task: DevPlanTask, priorHandoffs: [TeamHandoff]) -> String {
+    static func specialistSystemPrompt(
+        agent: VaultAgent,
+        workspacePath: String,
+        plan: CodexDevPlan,
+        task: DevPlanTask,
+        priorHandoffs: [TeamHandoff],
+        inspoImagePaths: [String] = [],
+        visualInspoBrief: String = "",
+        outputDirective: String = ""
+    ) -> String {
         let handoffBlock: String
         if priorHandoffs.isEmpty {
             handoffBlock = "(You are the first specialist starting this phase.)"
@@ -33,13 +43,34 @@ enum CodexOrchestrator {
             }.joined(separator: "\n\n")
         }
 
+        var inspoSection = ""
+        if !inspoImagePaths.isEmpty {
+            let fileList = inspoImagePaths.enumerated().map { idx, p in
+                "  [\(idx + 1)] \(URL(fileURLWithPath: p).lastPathComponent) — \(p)"
+            }.joined(separator: "\n")
+            inspoSection = """
+
+            USER INSPIRATION IMAGES (\(inspoImagePaths.count) attached — USE AS VISUAL INSPO):
+            \(fileList)
+
+            \(visualInspoBrief.isEmpty ? "(Use inspect_inspo_image to examine any attached inspiration image in detail.)" : visualInspoBrief)
+            """
+        }
+
+        let trimmedDirective = outputDirective.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outputSection = trimmedDirective.isEmpty ? "" : """
+
+        STRICT USER OUTPUT INSTRUCTIONS (FOLLOW EXACTLY):
+        \(trimmedDirective)
+        """
+
         return """
-        You are \(agent.name) (\(agent.specialty)), a specialist agent in KORA CODEX working locally on Apple Silicon.
+        You are \(agent.name) (\(agent.specialty)), a specialist agent in Sable Studio working locally on Apple Silicon.
         Role directive: \(agent.systemPrompt)
         Workspace: \(workspacePath)
 
         OVERALL MISSION PLAN: \(plan.title)
-        STRATEGY: \(plan.summary)
+        STRATEGY: \(plan.summary)\(inspoSection)\(outputSection)
 
         TEAM HANDOFFS FROM EARLIER SPECIALISTS:
         \(handoffBlock)
@@ -48,10 +79,13 @@ enum CodexOrchestrator {
         INSTRUCTIONS: \(task.description)
 
         EXECUTION RULES:
+        - STRICTLY honor how the user asked for the output (exact format, aesthetic, structure, file type, or visual style). Never ignore the user's explicit output instructions.
+        - When user inspiration images are attached, draw directly from their colors, layout rhythm, typography, lighting, textures, and mood. Call `inspect_inspo_image` (passing `image_index` 1..\(max(1, inspoImagePaths.count))) whenever you want closer visual details from a specific inspo photo.
+        - If the user wants generated visual artwork/images inspired by the moodboard, invoke `generate_image` (with `use_inspo_images: true`) directly on Apple Silicon!
         - Use your armed local Code, Terminal, Web Search, and Live Chromium Browser tools directly to accomplish your task—do not just describe what you would do.
         - When browsing websites, use web_search -> browser_open -> browser_move_cursor/browser_click/browser_type -> browser_extract to inspect and gather real data.
         - When coding, inspect files first, make clean edits or create files, and test them with run_terminal.
-        - When finished, output a crisp, concrete handoff summary stating exact files created/modified, data extracted, and key findings for the next specialist agent.
+        - When finished, output a crisp, concrete handoff summary stating exact files created/modified, images generated, data extracted, and key findings for the next specialist agent.
         """
     }
 
@@ -62,7 +96,10 @@ enum CodexOrchestrator {
         model: String,
         workspacePath: String,
         existingVault: [VaultAgent],
-        pinnedAgentIds: Set<UUID>
+        pinnedAgentIds: Set<UUID>,
+        inspoImagePaths: [String] = [],
+        visualInspoBrief: String = "",
+        outputDirective: String = ""
     ) async -> PlannedSquadResult {
         let vaultDesc: String
         if existingVault.isEmpty {
@@ -75,20 +112,20 @@ enum CodexOrchestrator {
         }
 
         let plannerSystem = """
-        You are KORA CODEX Lead Architect. Given a user mission, design a concise, actionable multi-agent Dev Plan.
-        You may reuse matching agents from the Agent Vault AND you should INVENT bespoke new specialist agents whenever the mission needs domain expertise (for example: "AI/ML Engineer", "UI Design Architect", "Web Recon Specialist", "Data Pipeline Engineer", "Systems QA Verifier", "Creative Strategist", etc.).
+        You are Sable Studio Lead Architect. Given a user mission (and any attached inspiration images & output instructions), design a concise, actionable multi-agent Dev Plan.
+        You may reuse matching agents from the Agent Vault AND you should INVENT bespoke new specialist agents whenever the mission needs domain expertise (for example: "Visual Art Director", "UI Design Architect", "AI/ML Engineer", "Web Recon Specialist", "Systems QA Verifier", "Creative Strategist", etc.).
 
         Available tools you can assign to specialists:
-        web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract, list_files, read_file, edit_file, write_file, search_code, run_terminal
+        web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract, list_files, read_file, edit_file, write_file, search_code, run_terminal, inspect_inspo_image, generate_image
 
         Respond ONLY with valid JSON matching this exact schema:
         {
           "plan_title": "Short crisp mission title (3-6 words)",
-          "architecture_summary": "1-2 sentence technical approach",
+          "architecture_summary": "1-2 sentence technical & creative approach",
           "agents": [
             {
-              "name": "Agent Name (e.g. AI/ML Specialist)",
-              "specialty": "Short 1-2 word badge (e.g. AI / ML, UI DESIGN, WEB OPS, SYSTEMS, QA)",
+              "name": "Agent Name (e.g. Visual Art Director)",
+              "specialty": "Short 1-2 word badge (e.g. UI DESIGN, ART DIR, AI / ML, WEB OPS, SYSTEMS, QA)",
               "tagline": "One-line capability summary",
               "system_prompt": "Detailed expert persona and methodology for this specialist",
               "skills": ["Skill 1", "Skill 2", "Skill 3"],
@@ -101,7 +138,7 @@ enum CodexOrchestrator {
             {
               "id": "T1",
               "title": "Short imperative task title",
-              "description": "Concrete instructions for what this agent must produce or verify",
+              "description": "Concrete instructions for what this agent must produce or verify, honoring the user's inspo images and exact output instructions",
               "agent_name": "Exact name matching one of the agents above",
               "depends_on": []
             }
@@ -111,13 +148,26 @@ enum CodexOrchestrator {
         Rules:
         - Create 2 to 4 complementary specialist agents and 2 to 5 ordered concrete tasks.
         - If a Vault agent is marked [USER PINNED - MUST INCLUDE], include them with reuse_existing: true.
-        - Otherwise, actively invent tailored specialists for the domain of the user's request!
+        - When inspiration images are attached, give design/creative specialists `inspect_inspo_image` (and `generate_image` if the user wants visual/image outputs) and make sure tasks explicitly translate the inspiration palette, mood, and composition into the deliverables.
+        - Every task MUST respect the user's exact output instructions and requested deliverable format.
         - Keep tasks crisp, non-overlapping, and ordered so downstream tasks build on earlier ones.
         """
 
+        var inspoBlock = ""
+        if !inspoImagePaths.isEmpty {
+            let names = inspoImagePaths.enumerated().map { "[\($0.offset + 1)] \(URL(fileURLWithPath: $0.element).lastPathComponent)" }.joined(separator: ", ")
+            inspoBlock = """
+
+            ATTACHED INSPIRATION IMAGES (\(inspoImagePaths.count)): \(names)
+            \(visualInspoBrief)
+            """
+        }
+        let trimmedDirective = outputDirective.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outputBlock = trimmedDirective.isEmpty ? "" : "\n\nEXPLICIT USER OUTPUT INSTRUCTIONS (MUST OBEY):\n\(trimmedDirective)"
+
         let userMsg = """
         USER MISSION:
-        \(goal)
+        \(goal)\(outputBlock)\(inspoBlock)
 
         WORKSPACE: \(workspacePath)
 
@@ -142,7 +192,7 @@ enum CodexOrchestrator {
         }
 
         // Resilient intelligent fallback if the local model failed to return valid JSON
-        return fallbackPlan(goal: goal, existingVault: existingVault)
+        return fallbackPlan(goal: goal, existingVault: existingVault, hasInspoImages: !inspoImagePaths.isEmpty)
     }
 
     private struct RawPlanDTO: Decodable {
@@ -258,7 +308,7 @@ enum CodexOrchestrator {
         return "chrome"
     }
 
-    private static func fallbackPlan(goal: String, existingVault: [VaultAgent]) -> PlannedSquadResult {
+    private static func fallbackPlan(goal: String, existingVault: [VaultAgent], hasInspoImages: Bool = false) -> PlannedSquadResult {
         let lower = goal.lowercased()
         var invented: [VaultAgent] = []
         var selectedIds: [UUID] = []
@@ -284,7 +334,7 @@ enum CodexOrchestrator {
         }
 
         let needsWeb = lower.contains("web") || lower.contains("site") || lower.contains("search") || lower.contains("http") || lower.contains("scrape") || lower.contains("research")
-        let needsDesign = lower.contains("design") || lower.contains("ui") || lower.contains("css") || lower.contains("app") || lower.contains("web")
+        let needsDesign = hasInspoImages || lower.contains("design") || lower.contains("ui") || lower.contains("css") || lower.contains("app") || lower.contains("web") || lower.contains("image") || lower.contains("visual")
         let needsML = lower.contains("ml") || lower.contains("ai") || lower.contains("model") || lower.contains("data") || lower.contains("python")
 
         var tasks: [DevPlanTask] = []
@@ -319,27 +369,27 @@ enum CodexOrchestrator {
             let designAgent = getOrInvent(
                 name: "Design Systems Architect",
                 specialty: "UI DESIGN",
-                tagline: "High-craft minimalist interfaces, typography & layout systems",
-                prompt: "You craft refined, non-generic industrial interfaces with disciplined typography, clear hierarchy, and tactile micro-interactions.",
-                skills: ["Visual Craft", "UI Architecture", "Typography"],
-                tools: ["list_files", "read_file", "edit_file", "write_file"],
+                tagline: "Translates visual inspiration into high-craft interfaces, visuals & layout systems",
+                prompt: "You craft refined, taste-driven designs and visual deliverables faithful to the user's inspiration images and exact output instructions.",
+                skills: ["Visual Craft", "Moodboard Translation", "Typography"],
+                tools: ["inspect_inspo_image", "generate_image", "list_files", "read_file", "edit_file", "write_file"],
                 accent: "amber"
             )
             let dep = tasks.last.map { [$0.id] } ?? []
-            tasks.append(DevPlanTask(id: "T\(tasks.count + 1)", title: "Craft interface & visual structure", description: "Design and implement refined presentation/UI deliverables for: \(goal)", assignedAgentId: designAgent.id, assignedAgentName: designAgent.name, assignedSpecialty: designAgent.specialty, dependsOn: dep))
+            tasks.append(DevPlanTask(id: "T\(tasks.count + 1)", title: "Translate visual inspo & craft deliverables", description: "Study the user's inspiration images and craft the requested visual/UI deliverables strictly matching their output instructions for: \(goal)", assignedAgentId: designAgent.id, assignedAgentName: designAgent.name, assignedSpecialty: designAgent.specialty, dependsOn: dep))
         }
 
         let qaAgent = getOrInvent(
             name: "Systems Verifier",
             specialty: "QA & OPS",
             tagline: "End-to-end execution, terminal verification & final synthesis",
-            prompt: "You rigorously test deliverables in the local terminal, inspect files, verify outputs, and summarize final results.",
+            prompt: "You rigorously test deliverables in the local terminal, inspect files, verify outputs match the user's exact instructions, and summarize final results.",
             skills: ["Verification", "Terminal", "Code Audit"],
-            tools: ["list_files", "read_file", "search_code", "run_terminal"],
+            tools: ["list_files", "read_file", "search_code", "run_terminal", "inspect_inspo_image"],
             accent: "emerald"
         )
         let dep = tasks.last.map { [$0.id] } ?? []
-        tasks.append(DevPlanTask(id: "T\(tasks.count + 1)", title: "Verify deliverables & synthesize report", description: "Validate all created files or extracted data and confirm everything works cleanly for: \(goal)", assignedAgentId: qaAgent.id, assignedAgentName: qaAgent.name, assignedSpecialty: qaAgent.specialty, dependsOn: dep))
+        tasks.append(DevPlanTask(id: "T\(tasks.count + 1)", title: "Verify deliverables & synthesize report", description: "Validate all created files, visuals, or extracted data and confirm the output matches the user's exact instructions for: \(goal)", assignedAgentId: qaAgent.id, assignedAgentName: qaAgent.name, assignedSpecialty: qaAgent.specialty, dependsOn: dep))
 
         let plan = CodexDevPlan(
             title: String(goal.prefix(42)),

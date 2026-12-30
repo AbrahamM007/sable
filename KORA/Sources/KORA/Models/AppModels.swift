@@ -256,6 +256,27 @@ struct SystemPromptPreset: Identifiable, Hashable, Sendable {
 }
 
 // MARK: - Generated Media Models
+enum ImageReferenceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case inspo
+    case img2img
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .inspo:   return "Inspo"
+        case .img2img: return "Direct edit"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .inspo:   return "Uses all images as visual inspiration while your prompt controls the output"
+        case .img2img: return "Preserves reference layout & pixels according to Influence strength"
+        }
+    }
+}
+
 struct GeneratedImageItem: Identifiable, Codable, Hashable, Sendable {
     var id: UUID = UUID()
     var prompt: String
@@ -652,6 +673,7 @@ struct CodexDevPlan: Codable, Hashable, Sendable {
 
 enum CodexEventKind: String, Codable, Sendable {
     case userPrompt
+    case inspoBrief
     case planCreated
     case agentInvented
     case handoff
@@ -661,6 +683,7 @@ enum CodexEventKind: String, Codable, Sendable {
     case webSearch
     case browserAction
     case dataExtracted
+    case generatedImage
     case answer
     case error
 }
@@ -676,7 +699,56 @@ struct CodexEvent: Identifiable, Codable, Hashable, Sendable {
     var durationSec: Double? = nil
     var screenshotPath: String? = nil
     var cursorCoord: String? = nil
+    var imagePaths: [String] = []
     var timestamp: Date = Date()
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, body, detail, agentName, agentSpecialty, durationSec, screenshotPath, cursorCoord, imagePaths, timestamp
+    }
+
+    init(
+        id: UUID = UUID(),
+        kind: CodexEventKind,
+        title: String,
+        body: String,
+        detail: String = "",
+        agentName: String? = nil,
+        agentSpecialty: String? = nil,
+        durationSec: Double? = nil,
+        screenshotPath: String? = nil,
+        cursorCoord: String? = nil,
+        imagePaths: [String] = [],
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.body = body
+        self.detail = detail
+        self.agentName = agentName
+        self.agentSpecialty = agentSpecialty
+        self.durationSec = durationSec
+        self.screenshotPath = screenshotPath
+        self.cursorCoord = cursorCoord
+        self.imagePaths = imagePaths
+        self.timestamp = timestamp
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try c.decode(CodexEventKind.self, forKey: .kind)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        agentName = try c.decodeIfPresent(String.self, forKey: .agentName)
+        agentSpecialty = try c.decodeIfPresent(String.self, forKey: .agentSpecialty)
+        durationSec = try c.decodeIfPresent(Double.self, forKey: .durationSec)
+        screenshotPath = try c.decodeIfPresent(String.self, forKey: .screenshotPath)
+        cursorCoord = try c.decodeIfPresent(String.self, forKey: .cursorCoord)
+        imagePaths = try c.decodeIfPresent([String].self, forKey: .imagePaths) ?? []
+        timestamp = try c.decodeIfPresent(Date.self, forKey: .timestamp) ?? Date()
+    }
 }
 
 struct CodexSession: Identifiable, Codable, Hashable, Sendable {
@@ -687,6 +759,53 @@ struct CodexSession: Identifiable, Codable, Hashable, Sendable {
     var devPlan: CodexDevPlan? = nil
     var events: [CodexEvent] = []
     var modifiedFiles: [String] = []
+    var inspoImagePaths: [String] = []
+    var outputDirective: String = ""
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, workspacePath, modelName, devPlan, events, modifiedFiles, inspoImagePaths, outputDirective, createdAt, updatedAt
+    }
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        workspacePath: String,
+        modelName: String,
+        devPlan: CodexDevPlan? = nil,
+        events: [CodexEvent] = [],
+        modifiedFiles: [String] = [],
+        inspoImagePaths: [String] = [],
+        outputDirective: String = "",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.title = title
+        self.workspacePath = workspacePath
+        self.modelName = modelName
+        self.devPlan = devPlan
+        self.events = events
+        self.modifiedFiles = modifiedFiles
+        self.inspoImagePaths = inspoImagePaths
+        self.outputDirective = outputDirective
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "New Mission"
+        workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath) ?? ""
+        modelName = try c.decodeIfPresent(String.self, forKey: .modelName) ?? "qwen3:8b"
+        devPlan = try c.decodeIfPresent(CodexDevPlan.self, forKey: .devPlan)
+        events = try c.decodeIfPresent([CodexEvent].self, forKey: .events) ?? []
+        modifiedFiles = try c.decodeIfPresent([String].self, forKey: .modifiedFiles) ?? []
+        inspoImagePaths = try c.decodeIfPresent([String].self, forKey: .inspoImagePaths) ?? []
+        outputDirective = try c.decodeIfPresent(String.self, forKey: .outputDirective) ?? ""
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
 }

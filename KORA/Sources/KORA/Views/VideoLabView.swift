@@ -13,7 +13,6 @@ struct VideoLabView: View {
     @State private var loopObserver: NSObjectProtocol? = nil
     @State private var compareOriginal: Bool = false
     @State private var isDropTargeted: Bool = false
-    @State private var showModelPopover: Bool = false
 
     private struct VideoPreset: Identifiable {
         let id: String
@@ -142,15 +141,14 @@ struct VideoLabView: View {
                                 EditorialInkArt(kind: .motionRibbon, inkColor: KORATheme.espresso, size: 26)
                             }
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Wan 2.1 VACE")
-                                    .font(KORATheme.serif(15.5, weight: .regular))
+                                Text("Video Expand")
+                                    .font(KORATheme.serif(16, weight: .regular))
                                     .foregroundStyle(KORATheme.espresso)
                                 HStack(spacing: 5) {
-                                    let vaceCached = state.videoModels.first(where: { $0.id == "wan2.1-vace-1.3b" })?.installed ?? false
                                     Circle()
-                                        .fill(vaceCached ? KORATheme.statusEmerald : KORATheme.thermalAmber)
+                                        .fill(KORATheme.statusEmerald)
                                         .frame(width: 6, height: 6)
-                                    Text("Full-length streaming expansion")
+                                    Text("Full-length seamless expansion")
                                         .font(.system(size: 11))
                                         .foregroundStyle(KORATheme.walnutDeep.opacity(0.82))
                                 }
@@ -442,86 +440,32 @@ struct VideoLabView: View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
-                    // Warm Wood Model Selector Card (Button + Popover so macOS keeps the wood surface!)
-                    Button {
-                        showModelPopover.toggle()
-                    } label: {
-                        ZStack {
-                            WoodSurfaceView(tone: .paleOak, cornerRadius: 18)
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.white.opacity(0.76))
-                                        .frame(width: 40, height: 40)
-                                    EditorialInkArt(kind: .motionRibbon, inkColor: KORATheme.espresso, size: 28)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(shortVideoModelName)
-                                        .font(KORATheme.serif(15.5, weight: .regular))
-                                        .foregroundStyle(KORATheme.espresso)
-                                        .lineLimit(1)
-                                    HStack(spacing: 5) {
-                                        Circle().fill(KORATheme.statusEmerald).frame(width: 6, height: 6)
-                                        Text("Apple Silicon · On-device")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(KORATheme.walnutDeep.opacity(0.82))
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(KORATheme.espresso.opacity(0.75))
-                                    .frame(width: 26, height: 26)
-                                    .background(Circle().fill(Color.white.opacity(0.68)))
+                    // Clean Wood Header Card (automatic best-engine routing, zero model jargon)
+                    ZStack {
+                        WoodSurfaceView(tone: .paleOak, cornerRadius: 18)
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.white.opacity(0.76))
+                                    .frame(width: 40, height: 40)
+                                EditorialInkArt(kind: .motionRibbon, inkColor: KORATheme.espresso, size: 28)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .popover(isPresented: $showModelPopover, arrowEdge: .bottom) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Video model")
-                                .font(KORATheme.serif(16, weight: .regular))
-                                .foregroundStyle(KORATheme.inkPrimary)
-                                .padding(.horizontal, 6)
-                                .padding(.bottom, 2)
-                            ForEach(availableSynthModels) { m in
-                                let active = m.id == state.selectedVideoModelId
-                                Button {
-                                    state.selectedVideoModelId = m.id
-                                    if let w = m.defaultWidth { state.videoWidth = w }
-                                    if let h = m.defaultHeight { state.videoHeight = h }
-                                    if let f = m.defaultFrames { state.videoFrames = f }
-                                    state.videoSteps = m.defaultSteps
-                                    showModelPopover = false
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(m.name)
-                                                .font(.system(size: 12.5, weight: .semibold))
-                                                .foregroundStyle(active ? Color(red: 0.99, green: 0.98, blue: 0.96) : KORATheme.inkPrimary)
-                                            Text(m.installed ? "Ready on your Mac" : "Downloads on first use")
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(active ? KORATheme.oakLight : KORATheme.inkMuted)
-                                        }
-                                        Spacer()
-                                        if active {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .bold))
-                                                .foregroundStyle(KORATheme.oakLight)
-                                        }
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 9)
-                                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(active ? KORATheme.espresso : KORATheme.plasterTint))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Motion")
+                                    .font(KORATheme.serif(16.5, weight: .regular))
+                                    .foregroundStyle(KORATheme.espresso)
+                                    .lineLimit(1)
+                                HStack(spacing: 5) {
+                                    Circle().fill(KORATheme.statusEmerald).frame(width: 6, height: 6)
+                                    Text("Private · On-device")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(KORATheme.walnutDeep.opacity(0.82))
                                 }
-                                .buttonStyle(.plain)
                             }
+                            Spacer()
                         }
-                        .padding(14)
-                        .frame(width: 290)
-                        .background(KORATheme.graphite)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
                     }
 
                     // Scene & Motion Prompt Well + Mood Chips
@@ -553,7 +497,7 @@ struct VideoLabView: View {
 
                         SableDropSlot(
                             title: state.videoReferenceImagePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Add a starting image",
-                            subtitle: state.videoReferenceImagePath != nil ? "Uses LTX-Video I2V" : "Animates any photo smoothly",
+                            subtitle: state.videoReferenceImagePath != nil ? "Animating from starting frame" : "Animates any photo smoothly",
                             symbol: "photo.on.rectangle.angled",
                             previewImagePath: state.videoReferenceImagePath,
                             tileColor: KORATheme.tileOak,
@@ -742,7 +686,7 @@ struct VideoLabView: View {
                                 Circle()
                                     .fill(compareOriginal ? KORATheme.thermalAmber : KORATheme.oakLight)
                                     .frame(width: 6, height: 6)
-                                Text(compareOriginal ? "Original video" : "Expanded · Wan VACE")
+                                Text(compareOriginal ? "Original video" : "Expanded")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(Color(red: 0.99, green: 0.98, blue: 0.96))
                             }
@@ -952,26 +896,11 @@ struct VideoLabView: View {
         player = nil
     }
 
-    private var availableSynthModels: [MediaModelInfo] {
-        let filtered = state.videoModels.filter { !($0.supportsOutpaint ?? false) }
-        if !filtered.isEmpty { return filtered }
-        return [
-            MediaModelInfo(id: "wan2.1-t2v-1.3b", name: "Wan 2.1 · 1.3B (Apple Silicon MPS)", subtitle: "Fluid 480p motion", repoId: "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", estRamGB: 12.5, estDiskGB: 7.8, installed: false, diskGB: 0, loaded: false, recommended: true, defaultSteps: 20, defaultGuidance: nil, supportsI2V: false, supportsOutpaint: false, defaultWidth: 480, defaultHeight: 320, defaultFrames: 17, fps: 16),
-            MediaModelInfo(id: "ltx-video-2b", name: "LTX-Video · 2B DiT (T2V & I2V)", subtitle: "Text & Image to Video", repoId: "Lightricks/LTX-Video", estRamGB: 13.5, estDiskGB: 9.4, installed: false, diskGB: 0, loaded: false, recommended: false, defaultSteps: 20, defaultGuidance: nil, supportsI2V: true, supportsOutpaint: false, defaultWidth: 512, defaultHeight: 320, defaultFrames: 25, fps: 24)
-        ]
-    }
-
-    private var shortVideoModelName: String {
-        let full = availableSynthModels.first(where: { $0.id == state.selectedVideoModelId })?.name ?? "Wan 2.1 · 1.3B"
-        return full.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespaces) ?? full
-    }
-
     private func pickStartFrame() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .webP]
         if panel.runModal() == .OK, let url = panel.url {
             state.videoReferenceImagePath = url.path
-            state.selectedVideoModelId = "ltx-video-2b"
         }
     }
 

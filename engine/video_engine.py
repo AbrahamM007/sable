@@ -407,7 +407,7 @@ class VideoEngine:
         self.unload()
         device = self._device()
         dtype = torch.bfloat16 if device == "mps" else torch.float32
-        on_status(f"Loading {spec.name} onto Apple Silicon {device.upper()}…")
+        on_status("Preparing Apple Silicon motion engine…")
 
         if spec.backend == "wan_vace":
             from diffusers import AutoencoderKLWan, UniPCMultistepScheduler, WanVACEPipeline
@@ -652,7 +652,7 @@ class VideoEngine:
                 else None
             )
 
-            on_event({"phase": "loading", "progress": 0.04, "message": "Loading Wan 2.1 VACE 1.3B onto Apple Silicon MPS…"})
+            on_event({"phase": "loading", "progress": 0.04, "message": "Preparing Apple Silicon video expansion engine…"})
             self._load(model_id, False, lambda msg: on_event({"phase": "loading", "progress": 0.05, "message": msg}))
 
             effective_prompt = prompt.strip() or (

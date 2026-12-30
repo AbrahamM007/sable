@@ -47,7 +47,9 @@ class ImageGenRequest(BaseModel):
     guidance: float = 1.0
     seed: Optional[int] = None
     image_path: Optional[str] = None
+    image_paths: Optional[list[str]] = None
     image_strength: Optional[float] = 0.55
+    reference_mode: str = "inspo"
 
 
 class VideoGenRequest(BaseModel):
@@ -393,7 +395,9 @@ async def generate_image(req: ImageGenRequest):
                     seed=req.seed,
                     output_path=out_path,
                     image_path=req.image_path,
+                    image_paths=req.image_paths,
                     image_strength=req.image_strength,
+                    reference_mode=req.reference_mode,
                     on_event=lambda ev: q.put(ev),
                 )
                 q.put({"phase": "complete", "progress": 1.0, "message": "Synthesis complete", "result": result})

@@ -4,8 +4,10 @@ import UniformTypeIdentifiers
 
 struct ImageStudioView: View {
     @Environment(AppState.self) private var state
+    @Namespace private var refModeNS
     @State private var revealedImageId: UUID? = nil
-    @State private var showModelPopover: Bool = false
+    @State private var isDropTargeted: Bool = false
+    @State private var lightboxImagePath: String? = nil
 
     private struct AspectPreset: Identifiable {
         let id: String
@@ -53,6 +55,42 @@ struct ImageStudioView: View {
         .padding(.horizontal, 20)
         .padding(.bottom, 20)
         .padding(.top, 4)
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(KORATheme.oakDeep, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                    .background(
+                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                            .fill(KORATheme.tileOak.opacity(0.62))
+                    )
+                    .overlay(
+                        VStack(spacing: 10) {
+                            EditorialInkArt(kind: .ceramicVessel, inkColor: KORATheme.espresso, size: 54)
+                            Text("Drop unlimited inspo images")
+                                .font(KORATheme.serif(22, weight: .regular))
+                                .foregroundStyle(KORATheme.inkPrimary)
+                            Text("Sable will blend them as visual inspiration while following your prompt")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(KORATheme.inkSecondary)
+                        }
+                    )
+                    .padding(24)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleInspoDrop(providers: providers)
+        }
+        .sheet(isPresented: Binding(
+            get: { lightboxImagePath != nil },
+            set: { if !$0 { lightboxImagePath = nil } }
+        )) {
+            if let path = lightboxImagePath {
+                InspoLightboxSheet(imagePath: path) {
+                    lightboxImagePath = nil
+                }
+            }
+        }
         .onChange(of: state.selectedImageId) { _, newId in
             revealedImageId = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
@@ -69,84 +107,32 @@ struct ImageStudioView: View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
-                    // Compact Wood-Grain Model Header Card (Button + Popover so macOS preserves the real wood card!)
-                    Button {
-                        showModelPopover.toggle()
-                    } label: {
-                        ZStack {
-                            WoodSurfaceView(tone: .paleOak, cornerRadius: 18)
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.white.opacity(0.76))
-                                        .frame(width: 40, height: 40)
-                                    EditorialInkArt(kind: .ceramicVessel, inkColor: KORATheme.espresso, size: 28)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(shortModelName)
-                                        .font(KORATheme.serif(16, weight: .regular))
-                                        .foregroundStyle(KORATheme.espresso)
-                                        .lineLimit(1)
-                                    HStack(spacing: 5) {
-                                        Circle().fill(KORATheme.statusEmerald).frame(width: 6, height: 6)
-                                        Text("Apple Silicon · On-device")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(KORATheme.walnutDeep.opacity(0.82))
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(KORATheme.espresso.opacity(0.75))
-                                    .frame(width: 26, height: 26)
-                                    .background(Circle().fill(Color.white.opacity(0.68)))
+                    // Clean Wood-Grain Studio Header Card (automatic best-engine routing, zero model jargon)
+                    ZStack {
+                        WoodSurfaceView(tone: .paleOak, cornerRadius: 18)
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.white.opacity(0.76))
+                                    .frame(width: 40, height: 40)
+                                EditorialInkArt(kind: .ceramicVessel, inkColor: KORATheme.espresso, size: 28)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 11)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .popover(isPresented: $showModelPopover, arrowEdge: .bottom) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Image model")
-                                .font(KORATheme.serif(16, weight: .regular))
-                                .foregroundStyle(KORATheme.inkPrimary)
-                                .padding(.horizontal, 6)
-                                .padding(.bottom, 2)
-                            ForEach(availableImageModels) { m in
-                                let active = m.id == state.selectedImageModelId
-                                Button {
-                                    state.selectedImageModelId = m.id
-                                    state.imageSteps = m.defaultSteps
-                                    if let g = m.defaultGuidance { state.imageGuidance = g }
-                                    showModelPopover = false
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(m.name)
-                                                .font(.system(size: 12.5, weight: .semibold))
-                                                .foregroundStyle(active ? Color(red: 0.99, green: 0.98, blue: 0.96) : KORATheme.inkPrimary)
-                                            Text(m.installed ? "Ready on your Mac" : "Downloads on first use")
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(active ? KORATheme.oakLight : KORATheme.inkMuted)
-                                        }
-                                        Spacer()
-                                        if active {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .bold))
-                                                .foregroundStyle(KORATheme.oakLight)
-                                        }
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 9)
-                                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(active ? KORATheme.espresso : KORATheme.plasterTint))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Imagine")
+                                    .font(KORATheme.serif(17, weight: .regular))
+                                    .foregroundStyle(KORATheme.espresso)
+                                    .lineLimit(1)
+                                HStack(spacing: 5) {
+                                    Circle().fill(KORATheme.statusEmerald).frame(width: 6, height: 6)
+                                    Text("Private · On-device")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(KORATheme.walnutDeep.opacity(0.82))
                                 }
-                                .buttonStyle(.plain)
                             }
+                            Spacer()
                         }
-                        .padding(14)
-                        .frame(width: 280)
-                        .background(KORATheme.graphite)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
                     }
 
                     // Prompt Well + Floating Inspiration Chips
@@ -263,31 +249,235 @@ struct ImageStudioView: View {
                         }
                     }
 
-                    // Reference Image Drop Slot
+                    // Unlimited Inspiration Images Moodboard
                     VStack(alignment: .leading, spacing: 10) {
-                        SableSectionHeader("Reference image", subtitle: "Optional style or composition guide")
-
-                        SableDropSlot(
-                            title: state.referenceImagePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Choose a photo",
-                            subtitle: state.referenceImagePath != nil ? "Guiding composition" : "PNG, JPG, or WebP",
-                            symbol: "photo.on.rectangle.angled",
-                            previewImagePath: state.referenceImagePath,
-                            tileColor: KORATheme.tileOak,
-                            onPick: { pickReferenceImage() },
-                            onClear: { state.referenceImagePath = nil }
-                        )
-
-                        if state.referenceImagePath != nil {
-                            VStack(alignment: .leading, spacing: 6) {
-                                SableSectionHeader("Influence") {
-                                    Text("\(Int((state.referenceImageStrength * 100).rounded()))%")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(KORATheme.inkPrimary)
+                        SableSectionHeader(
+                            "Inspo images",
+                            subtitle: state.referenceImagePaths.isEmpty
+                                ? "Add unlimited photos as visual inspiration"
+                                : "\(state.referenceImagePaths.count) image\(state.referenceImagePaths.count == 1 ? "" : "s") guiding style & vibe"
+                        ) {
+                            if !state.referenceImagePaths.isEmpty {
+                                Button("Clear") {
+                                    withAnimation(KORATheme.springSnappy) {
+                                        state.clearImageStudioInspo()
+                                    }
                                 }
-                                SableSlider(value: bindable.referenceImageStrength, range: 0.15...0.95)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(KORATheme.oakDeep)
+                                .buttonStyle(.plain)
                             }
-                            .padding(.top, 2)
+                        }
+
+                        if state.referenceImagePaths.isEmpty {
+                            HStack(spacing: 8) {
+                                Button {
+                                    pickReferenceImages()
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                                .fill(KORATheme.tileOak)
+                                                .frame(width: 44, height: 44)
+                                            Image(systemName: "photo.stack")
+                                                .font(.system(size: 16, weight: .medium))
+                                                .foregroundStyle(KORATheme.espresso)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Add inspo photos")
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(KORATheme.inkPrimary)
+                                            Text("Unlimited · drop or pick multiple")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(KORATheme.inkMuted)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "plus")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(KORATheme.espresso)
+                                            .frame(width: 26, height: 26)
+                                            .background(Circle().fill(KORATheme.graphite))
+                                            .overlay(Circle().strokeBorder(KORATheme.hairline, lineWidth: 1))
+                                    }
+                                    .padding(11)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .fill(KORATheme.plasterTint)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .strokeBorder(KORATheme.hairline, lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+
+                                SableCircleButton(systemName: "doc.on.clipboard", size: 36) {
+                                    state.pasteImageStudioInspo()
+                                }
+                                .help("Paste image from clipboard")
+                            }
+                        } else {
+                            VStack(spacing: 10) {
+                                ScrollView(.vertical, showsIndicators: true) {
+                                    LazyVGrid(
+                                        columns: [
+                                            GridItem(.flexible(), spacing: 8),
+                                            GridItem(.flexible(), spacing: 8),
+                                            GridItem(.flexible(), spacing: 8)
+                                        ],
+                                        spacing: 8
+                                    ) {
+                                        ForEach(Array(state.referenceImagePaths.enumerated()), id: \.element) { idx, path in
+                                            ZStack(alignment: .topTrailing) {
+                                                Button {
+                                                    lightboxImagePath = path
+                                                } label: {
+                                                    ZStack(alignment: .bottomLeading) {
+                                                        if let img = NSImage(contentsOfFile: path) {
+                                                            Image(nsImage: img)
+                                                                .resizable()
+                                                                .scaledToFill()
+                                                                .frame(height: 76)
+                                                                .frame(maxWidth: .infinity)
+                                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                                        } else {
+                                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                                .fill(KORATheme.tileStone)
+                                                                .frame(height: 76)
+                                                        }
+                                                        Text("\(idx + 1)")
+                                                            .font(.system(size: 9, weight: .bold))
+                                                            .monospacedDigit()
+                                                            .foregroundStyle(.white)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 1.5)
+                                                            .background(Capsule().fill(KORATheme.espresso.opacity(0.82)))
+                                                            .padding(4)
+                                                    }
+                                                }
+                                                .buttonStyle(.plain)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                        .strokeBorder(KORATheme.hairline, lineWidth: 1)
+                                                )
+
+                                                Button {
+                                                    withAnimation(KORATheme.springSnappy) {
+                                                        state.removeImageStudioInspo(path)
+                                                    }
+                                                } label: {
+                                                    Image(systemName: "xmark")
+                                                        .font(.system(size: 8, weight: .bold))
+                                                        .foregroundStyle(.white)
+                                                        .frame(width: 18, height: 18)
+                                                        .background(Circle().fill(KORATheme.espresso.opacity(0.88)))
+                                                }
+                                                .buttonStyle(.plain)
+                                                .padding(4)
+                                            }
+                                        }
+                                    }
+                                    .padding(2)
+                                }
+                                .frame(maxHeight: state.referenceImagePaths.count > 6 ? 184 : 168)
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        pickReferenceImages()
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "plus")
+                                                .font(.system(size: 10, weight: .bold))
+                                            Text("Add more")
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(MonolithButtonStyle(prominent: false, compact: true))
+
+                                    Button {
+                                        state.pasteImageStudioInspo()
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "doc.on.clipboard")
+                                                .font(.system(size: 10))
+                                            Text("Paste")
+                                        }
+                                    }
+                                    .buttonStyle(MonolithButtonStyle(prominent: false, compact: true))
+                                }
+                            }
+                            .padding(11)
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(KORATheme.plasterTint)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(KORATheme.hairline, lineWidth: 1)
+                            )
+
+                            // Inspo vs Direct Edit Mode Switch
+                            HStack(spacing: 2) {
+                                ForEach(ImageReferenceMode.allCases) { mode in
+                                    let active = state.imageReferenceMode == mode
+                                    Button {
+                                        withAnimation(KORATheme.springSnappy) {
+                                            state.imageReferenceMode = mode
+                                        }
+                                    } label: {
+                                        Text(mode.title)
+                                            .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                            .foregroundStyle(active ? Color(red: 0.99, green: 0.98, blue: 0.96) : KORATheme.inkSecondary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 6)
+                                            .background {
+                                                if active {
+                                                    Capsule()
+                                                        .fill(KORATheme.espresso)
+                                                        .matchedGeometryEffect(id: "ImgRefMode", in: refModeNS)
+                                                }
+                                            }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(3)
+                            .background(Capsule().fill(KORATheme.plasterTint))
+                            .overlay(Capsule().strokeBorder(KORATheme.hairline, lineWidth: 1))
+
+                            Text(state.imageReferenceMode.subtitle)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(KORATheme.inkMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            if state.imageReferenceMode == .inspo {
+                                HStack {
+                                    SableChip(
+                                        title: "Vision style fusion",
+                                        symbol: state.imageUseVisionInspo ? "eye.fill" : "eye.slash",
+                                        isSelected: state.imageUseVisionInspo,
+                                        activeFill: KORATheme.oakDeep
+                                    ) {
+                                        withAnimation(KORATheme.springSnappy) {
+                                            state.imageUseVisionInspo.toggle()
+                                        }
+                                    }
+                                    Spacer()
+                                }
+                            }
+
+                            if state.imageReferenceMode == .img2img {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    SableSectionHeader("Influence") {
+                                        Text("\(Int((state.referenceImageStrength * 100).rounded()))%")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(KORATheme.inkPrimary)
+                                    }
+                                    SableSlider(value: bindable.referenceImageStrength, range: 0.15...0.95)
+                                }
+                                .padding(.top, 2)
+                            }
                         }
                     }
                 }
@@ -488,23 +678,74 @@ struct ImageStudioView: View {
         .frame(height: 96)
     }
 
-    private var availableImageModels: [MediaModelInfo] {
-        if !state.imageModels.isEmpty { return state.imageModels }
-        return [
-            MediaModelInfo(id: "flux2-klein-4b", name: "FLUX.2 Klein 4B · MLX 4-bit", subtitle: "Open-access 4-step", repoId: "black-forest-labs/FLUX.2-klein-4B", estRamGB: 6.4, estDiskGB: 4.3, installed: true, diskGB: 4.3, loaded: false, recommended: true, defaultSteps: 4, defaultGuidance: 1.0, supportsI2V: nil, supportsOutpaint: nil, defaultWidth: nil, defaultHeight: nil, defaultFrames: nil, fps: nil)
-        ]
-    }
-
-    private var shortModelName: String {
-        let full = availableImageModels.first(where: { $0.id == state.selectedImageModelId })?.name ?? "FLUX.2 Klein 4B"
-        return full.components(separatedBy: "·").first?.trimmingCharacters(in: .whitespaces) ?? full
-    }
-
-    private func pickReferenceImage() {
+    private func pickReferenceImages() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .webP]
-        if panel.runModal() == .OK, let url = panel.url {
-            state.referenceImagePath = url.path
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.image, .folder]
+        panel.message = "Select as many inspiration images (or folders of images) as you like"
+        if panel.runModal() == .OK {
+            state.addImageStudioInspo(urls: panel.urls)
         }
+    }
+
+    private func handleInspoDrop(providers: [NSItemProvider]) -> Bool {
+        var matched = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            matched = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let data = item as? Data,
+                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                Task { @MainActor in
+                    state.addImageStudioInspo(urls: [url])
+                }
+            }
+        }
+        return matched
+    }
+}
+
+// MARK: - Shared Full-Size Inspo Image Lightbox Sheet
+struct InspoLightboxSheet: View {
+    let imagePath: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(URL(fileURLWithPath: imagePath).lastPathComponent)
+                    .font(KORATheme.serif(16, weight: .regular))
+                    .foregroundStyle(KORATheme.inkPrimary)
+                    .lineLimit(1)
+                Spacer()
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: imagePath)])
+                }
+                .buttonStyle(MonolithButtonStyle(prominent: false, compact: true))
+                SableCircleButton(systemName: "xmark", size: 28, action: onDismiss)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 13)
+
+            Divider().overlay(KORATheme.hairline)
+
+            ZStack {
+                KORATheme.plasterTint
+                if let img = NSImage(contentsOfFile: imagePath) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(20)
+                } else {
+                    Text("Unable to load image")
+                        .font(.system(size: 13))
+                        .foregroundStyle(KORATheme.inkMuted)
+                }
+            }
+        }
+        .frame(minWidth: 640, idealWidth: 780, minHeight: 500, idealHeight: 620)
+        .background(KORATheme.graphite)
     }
 }

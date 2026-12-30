@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct CodexStudioView: View {
     @Environment(AppState.self) private var state
@@ -9,9 +10,13 @@ struct CodexStudioView: View {
     @State private var workspaceFiles: [String] = []
     @State private var previewFileContent: String = ""
     @State private var previewFileName: String = ""
+    @State private var previewImageFilePath: String? = nil
     @State private var vaultSearch: String = ""
     @State private var selectedVaultAgentId: UUID? = nil
     @State private var showForgeSpecialistSheet: Bool = false
+    @State private var isInspoDropTargeted: Bool = false
+    @State private var showOutputDirectiveField: Bool = false
+    @State private var lightboxImagePath: String? = nil
 
     var body: some View {
         @Bindable var bindable = state
@@ -29,6 +34,31 @@ struct CodexStudioView: View {
             }
             .frame(minWidth: 440, idealWidth: 490, maxWidth: 540)
             .monolithCard(radius: 26, fill: KORATheme.graphite, elevated: true)
+            .overlay {
+                if isInspoDropTargeted {
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .strokeBorder(KORATheme.oakDeep, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                        .background(
+                            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                                .fill(KORATheme.tileOak.opacity(0.68))
+                        )
+                        .overlay(
+                            VStack(spacing: 10) {
+                                EditorialInkArt(kind: .ceramicVessel, inkColor: KORATheme.espresso, size: 52)
+                                Text("Drop unlimited inspo images")
+                                    .font(KORATheme.serif(20, weight: .regular))
+                                    .foregroundStyle(KORATheme.inkPrimary)
+                                Text("Sable Studio will study them all as visual inspiration")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(KORATheme.inkSecondary)
+                            }
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isInspoDropTargeted) { providers in
+                handleInspoDrop(providers: providers)
+            }
 
             // RIGHT FLOATING CARD: Plan | Browser | Vault | Files
             VStack(spacing: 0) {
@@ -55,6 +85,16 @@ struct CodexStudioView: View {
         .sheet(isPresented: $showForgeSpecialistSheet) {
             ForgeVaultAgentSheet()
                 .environment(state)
+        }
+        .sheet(isPresented: Binding(
+            get: { lightboxImagePath != nil },
+            set: { if !$0 { lightboxImagePath = nil } }
+        )) {
+            if let path = lightboxImagePath {
+                InspoLightboxSheet(imagePath: path) {
+                    lightboxImagePath = nil
+                }
+            }
         }
         .onAppear {
             refreshWorkspaceListing()
@@ -100,41 +140,11 @@ struct CodexStudioView: View {
                 Button("New mission") { state.newCodexSession() }
                 Divider()
                 ForEach(state.codexSessions) { s in
-                    Button(s.title) { state.activeCodexSessionId = s.id }
+                    Button(s.title) { state.selectCodexSession(s.id) }
                 }
             } label: {
                 HStack(spacing: 5) {
                     Text(state.activeCodexSession?.title ?? "New mission")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(KORATheme.inkPrimary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(KORATheme.inkMuted)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(KORATheme.plasterTint))
-                .overlay(Capsule().strokeBorder(KORATheme.hairline, lineWidth: 1))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-
-            // Model Selector Pill
-            Menu {
-                ForEach(state.ollamaModels) { model in
-                    Button {
-                        state.codexModelName = model.name
-                    } label: {
-                        Text("\(model.name)  (\(String(format: "%.1f GB", model.sizeGB)))")
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(state.ollamaOnline ? KORATheme.statusEmerald : KORATheme.alertCrimson)
-                        .frame(width: 6, height: 6)
-                    Text(state.codexModelName)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(KORATheme.inkPrimary)
                         .lineLimit(1)
@@ -188,14 +198,16 @@ struct CodexStudioView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             ForEach(session.events) { ev in
-                                CodexEventCard(event: ev)
-                                    .id(ev.id)
+                                CodexEventCard(event: ev) { path in
+                                    lightboxImagePath = path
+                                }
+                                .id(ev.id)
                             }
 
                             if state.isCodexRunning {
                                 HStack(spacing: 9) {
                                     TelemetryLED(color: KORATheme.cedarAccent, pulsing: true, size: 5.5)
-                                    Text("\(state.activeCodexAgentName ?? "Sable Studio") is working · \(state.activeCodexAgentSpecialty ?? state.codexModelName)")
+                                    Text("\(state.activeCodexAgentName ?? "Sable Studio") is working · \(state.activeCodexAgentSpecialty ?? "Studio")")
                                         .font(.system(size: 12, weight: .medium))
                                         .foregroundStyle(KORATheme.inkSecondary)
                                 }
@@ -240,7 +252,7 @@ struct CodexStudioView: View {
                                         .font(KORATheme.serif(24, weight: .regular))
                                         .foregroundStyle(KORATheme.espresso)
 
-                                    Text("Describe a goal — Sable drafts a plan, invents specialists, writes code, and browses live.")
+                                    Text("Describe a goal & drop unlimited inspo images — Sable plans, invents specialists, writes code, creates visuals, and browses live.")
                                         .font(.system(size: 12))
                                         .lineSpacing(2.5)
                                         .foregroundStyle(KORATheme.walnutDeep.opacity(0.85))
@@ -298,7 +310,7 @@ struct CodexStudioView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Floating Rounded Pill Composer
+    // MARK: - Floating Rounded Pill Composer + Unlimited Inspo Moodboard Strip
     private func codexComposer(bindable: Bindable<AppState>) -> some View {
         VStack(spacing: 8) {
             if !state.pinnedVaultAgentIds.isEmpty {
@@ -333,59 +345,302 @@ struct CodexStudioView: View {
                 }
             }
 
-            HStack(alignment: .center, spacing: 10) {
-                ZStack(alignment: .leading) {
-                    if state.codexPromptDraft.isEmpty {
-                        Text(
-                            state.codexMode == .team
-                            ? "Give your team a mission to plan, code, or browse…"
-                            : "Give Solo Studio a coding or browser task…"
-                        )
-                            .font(.system(size: 13))
-                            .foregroundStyle(KORATheme.inkMuted)
-                            .padding(.leading, 4)
-                            .allowsHitTesting(false)
-                    }
-                    TextField("", text: bindable.codexPromptDraft, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .foregroundStyle(KORATheme.inkPrimary)
-                        .lineLimit(1...5)
-                        .padding(.vertical, 6)
-                        .padding(.leading, 4)
-                        .onSubmit {
-                            state.sendCodexPrompt()
+            // Unlimited Inspo Images Moodboard Strip
+            if !state.codexInspoImagePaths.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "photo.stack")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(KORATheme.oakDeep)
+                            Text("Inspo · \(state.codexInspoImagePaths.count) image\(state.codexInspoImagePaths.count == 1 ? "" : "s")")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(KORATheme.inkPrimary)
                         }
+                        Spacer()
+                        Button {
+                            state.sendStudioInspoToImagine()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 9.5))
+                                Text("Open in Imagine")
+                            }
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(KORATheme.oakDeep)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Carry all inspo images into Imagine")
+
+                        Button("Clear") {
+                            withAnimation(KORATheme.springSnappy) {
+                                state.clearCodexInspoImages()
+                            }
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(KORATheme.inkMuted)
+                        .buttonStyle(.plain)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 8) {
+                            ForEach(Array(state.codexInspoImagePaths.enumerated()), id: \.element) { idx, path in
+                                ZStack(alignment: .topTrailing) {
+                                    Button {
+                                        lightboxImagePath = path
+                                    } label: {
+                                        ZStack(alignment: .bottomLeading) {
+                                            if let img = NSImage(contentsOfFile: path) {
+                                                Image(nsImage: img)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 54, height: 54)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            } else {
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .fill(KORATheme.tileStone)
+                                                    .frame(width: 54, height: 54)
+                                                    .overlay(Image(systemName: "photo").foregroundStyle(KORATheme.inkMuted))
+                                            }
+                                            Text("\(idx + 1)")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .monospacedDigit()
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 4.5)
+                                                .padding(.vertical, 1)
+                                                .background(Capsule().fill(KORATheme.espresso.opacity(0.82)))
+                                                .padding(3)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(KORATheme.hairlineStrong.opacity(0.6), lineWidth: 1)
+                                    )
+
+                                    Button {
+                                        withAnimation(KORATheme.springSnappy) {
+                                            state.removeCodexInspoImage(path)
+                                        }
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 7.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 16, height: 16)
+                                            .background(Circle().fill(KORATheme.espresso.opacity(0.88)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .offset(x: 4, y: -4)
+                                }
+                                .padding(.top, 4)
+                                .padding(.trailing, 4)
+                            }
+
+                            // Trailing "+ Add" tile so adding unlimited images is always one click away
+                            Button {
+                                pickCodexInspoImages()
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("Add")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                }
+                                .foregroundStyle(KORATheme.oakDeep)
+                                .frame(width: 54, height: 54)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(KORATheme.tileOak.opacity(0.55))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(KORATheme.oakWarm.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+                            .help("Add more inspiration images (unlimited)")
+                        }
+                    }
+                    .frame(height: 62)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(KORATheme.plasterTint.opacity(0.78))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(KORATheme.hairline, lineWidth: 1)
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 4)
+            }
+
+            // Optional Output Rules / Instructions Bar
+            if showOutputDirectiveField || !state.codexOutputDirective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(KORATheme.oakDeep)
+                    TextField(
+                        "Output rules — tell Sable exactly how to format, style, or build the output…",
+                        text: bindable.codexOutputDirective
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(KORATheme.inkPrimary)
+
+                    if !state.codexOutputDirective.isEmpty {
+                        Button {
+                            state.codexOutputDirective = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(KORATheme.inkMuted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(KORATheme.tileOak.opacity(0.36))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(KORATheme.oakWarm.opacity(0.45), lineWidth: 1)
+                )
+                .padding(.horizontal, 14)
+            }
+
+            VStack(spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    // Add Unlimited Inspo Images Button
+                    Button {
+                        pickCodexInspoImages()
+                    } label: {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(state.codexInspoImagePaths.isEmpty ? KORATheme.espresso : KORATheme.oakDeep)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(state.codexInspoImagePaths.isEmpty ? KORATheme.graphite : KORATheme.tileOak))
+                            .overlay(Circle().strokeBorder(KORATheme.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Add unlimited inspiration images (pick multiple or drag & drop)")
+
+                    ZStack(alignment: .leading) {
+                        if state.codexPromptDraft.isEmpty {
+                            Text(
+                                state.codexInspoImagePaths.isEmpty
+                                ? (state.codexMode == .team
+                                    ? "Give your team a mission, or drop inspo images…"
+                                    : "Give Solo Studio a task, or drop inspo images…")
+                                : "Tell Sable exactly what to create using your \(state.codexInspoImagePaths.count) inspo image(s)…"
+                            )
+                                .font(.system(size: 13))
+                                .foregroundStyle(KORATheme.inkMuted)
+                                .padding(.leading, 2)
+                                .allowsHitTesting(false)
+                        }
+                        TextField("", text: bindable.codexPromptDraft, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundStyle(KORATheme.inkPrimary)
+                            .lineLimit(1...5)
+                            .padding(.vertical, 6)
+                            .padding(.leading, 2)
+                            .onSubmit {
+                                state.sendCodexPrompt()
+                            }
+                    }
+
+                    if state.isCodexRunning {
+                        Button {
+                            state.stopCodex()
+                        } label: {
+                            HStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(Color.white)
+                                    .frame(width: 8, height: 8)
+                                Text("Stop")
+                            }
+                        }
+                        .buttonStyle(MonolithButtonStyle(prominent: true, compact: true, accent: KORATheme.cedarAccent))
+                    } else {
+                        let canSend = !state.codexPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || !state.codexInspoImagePaths.isEmpty
+                        Button {
+                            state.sendCodexPrompt()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(state.codexMode == .team ? "Launch team" : "Run")
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 10.5, weight: .bold))
+                            }
+                        }
+                        .buttonStyle(MonolithButtonStyle(prominent: true, compact: true))
+                        .disabled(!canSend)
+                    }
                 }
 
-                if state.isCodexRunning {
+                // Subtle Composer Utility Bar: Paste Inspo + Output Rules toggle
+                HStack(spacing: 8) {
                     Button {
-                        state.stopCodex()
+                        state.pasteCodexInspoImages()
                     } label: {
-                        HStack(spacing: 6) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(Color.white)
-                                .frame(width: 8, height: 8)
-                            Text("Stop")
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.on.clipboard")
+                                .font(.system(size: 9.5))
+                            Text("Paste image")
                         }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(KORATheme.inkSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(KORATheme.graphite))
+                        .overlay(Capsule().strokeBorder(KORATheme.hairline, lineWidth: 1))
                     }
-                    .buttonStyle(MonolithButtonStyle(prominent: true, compact: true, accent: KORATheme.cedarAccent))
-                } else {
-                    let canSend = !state.codexPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    .buttonStyle(.plain)
+                    .help("Paste image from clipboard into inspo board")
+
                     Button {
-                        state.sendCodexPrompt()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(state.codexMode == .team ? "Launch team" : "Run")
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 10.5, weight: .bold))
+                        withAnimation(KORATheme.springSnappy) {
+                            showOutputDirectiveField.toggle()
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 9.5))
+                            Text("Output rules")
+                            if !state.codexOutputDirective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Circle()
+                                    .fill(KORATheme.oakDeep)
+                                    .frame(width: 5, height: 5)
+                            }
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(showOutputDirectiveField ? KORATheme.oakDeep : KORATheme.inkSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(showOutputDirectiveField ? KORATheme.tileOak : KORATheme.graphite))
+                        .overlay(Capsule().strokeBorder(KORATheme.hairline, lineWidth: 1))
                     }
-                    .buttonStyle(MonolithButtonStyle(prominent: true, compact: true))
-                    .disabled(!canSend)
+                    .buttonStyle(.plain)
+                    .help("Set explicit output format, style, or deliverable rules")
+
+                    Spacer()
+
+                    Text("Drop unlimited images anytime")
+                        .font(.system(size: 10))
+                        .foregroundStyle(KORATheme.inkMuted)
                 }
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -397,7 +652,7 @@ struct CodexStudioView: View {
             )
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
-            .padding(.top, 6)
+            .padding(.top, 2)
         }
     }
 
@@ -1204,7 +1459,16 @@ struct CodexStudioView: View {
 
                 Divider().overlay(KORATheme.hairline)
 
-                if previewFileContent.isEmpty {
+                if let imgPath = previewImageFilePath, let nsImg = NSImage(contentsOfFile: imgPath) {
+                    VStack {
+                        Image(nsImage: nsImg)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .padding(20)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if previewFileContent.isEmpty {
                     VStack(spacing: 8) {
                         Spacer()
                         Text("Select a file to inspect its contents")
@@ -1229,8 +1493,14 @@ struct CodexStudioView: View {
     private func workspaceFileRow(name: String, fullPath: String, highlight: Bool) -> some View {
         let selected = previewFileName == name
         return Button {
-            if let text = try? String(contentsOfFile: fullPath, encoding: .utf8) {
+            let ext = URL(fileURLWithPath: fullPath).pathExtension.lowercased()
+            if VisionInspoService.supportedImageExtensions.contains(ext) {
                 previewFileName = name
+                previewImageFilePath = fullPath
+                previewFileContent = ""
+            } else if let text = try? String(contentsOfFile: fullPath, encoding: .utf8) {
+                previewFileName = name
+                previewImageFilePath = nil
                 previewFileContent = String(text.prefix(16_000))
             }
         } label: {
@@ -1273,6 +1543,33 @@ struct CodexStudioView: View {
             state.codexWorkspacePath = url.path
             refreshWorkspaceListing()
         }
+    }
+
+    private func pickCodexInspoImages() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.image, .folder]
+        panel.message = "Select as many inspiration images (or folders of images) as you like"
+        if panel.runModal() == .OK {
+            state.addCodexInspoImages(urls: panel.urls)
+        }
+    }
+
+    private func handleInspoDrop(providers: [NSItemProvider]) -> Bool {
+        var matched = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            matched = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let data = item as? Data,
+                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                Task { @MainActor in
+                    state.addCodexInspoImages(urls: [url])
+                }
+            }
+        }
+        return matched
     }
 }
 
@@ -1390,22 +1687,25 @@ private struct DevPlanTaskCard: View {
 // MARK: - Codex Timeline Event Card
 private struct CodexEventCard: View {
     let event: CodexEvent
+    var onPreviewImage: ((String) -> Void)? = nil
     @State private var expanded: Bool = true
 
     private var accent: Color {
         switch event.kind {
-        case .userPrompt:    return KORATheme.espresso
-        case .planCreated:   return KORATheme.oakDeep
-        case .agentInvented: return KORATheme.oakDeep
-        case .handoff:       return KORATheme.statusEmerald
-        case .thought:       return KORATheme.inkMuted
-        case .codeEdit:      return KORATheme.statusEmerald
-        case .terminal:      return KORATheme.inkSecondary
-        case .webSearch:     return KORATheme.oakDeep
-        case .browserAction: return KORATheme.cedarAccent
-        case .dataExtracted: return KORATheme.thermalAmber
-        case .answer:        return KORATheme.espresso
-        case .error:         return KORATheme.alertCrimson
+        case .userPrompt:     return KORATheme.espresso
+        case .inspoBrief:     return KORATheme.oakDeep
+        case .planCreated:    return KORATheme.oakDeep
+        case .agentInvented:  return KORATheme.oakDeep
+        case .handoff:        return KORATheme.statusEmerald
+        case .thought:        return KORATheme.inkMuted
+        case .codeEdit:       return KORATheme.statusEmerald
+        case .terminal:       return KORATheme.inkSecondary
+        case .webSearch:      return KORATheme.oakDeep
+        case .browserAction:  return KORATheme.cedarAccent
+        case .dataExtracted:  return KORATheme.thermalAmber
+        case .generatedImage: return KORATheme.oakDeep
+        case .answer:         return KORATheme.espresso
+        case .error:          return KORATheme.alertCrimson
         }
     }
 
@@ -1413,14 +1713,57 @@ private struct CodexEventCard: View {
         if event.kind == .userPrompt {
             HStack {
                 Spacer(minLength: 36)
-                Text(event.body)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(Color(red: 0.99, green: 0.98, blue: 0.96))
-                    .textSelection(.enabled)
+                VStack(alignment: .trailing, spacing: 7) {
+                    if !event.imagePaths.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(event.imagePaths, id: \.self) { path in
+                                    Button {
+                                        onPreviewImage?(path)
+                                    } label: {
+                                        if let img = NSImage(contentsOfFile: path) {
+                                            Image(nsImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 48, height: 48)
+                                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                        .strokeBorder(KORATheme.hairlineStrong.opacity(0.6), lineWidth: 1)
+                                                )
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: 340, alignment: .trailing)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(event.body)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(Color(red: 0.99, green: 0.98, blue: 0.96))
+                            .textSelection(.enabled)
+
+                        if !event.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            HStack(spacing: 5) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 9.5))
+                                Text("Output: \(event.detail)")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(KORATheme.oakLight)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.white.opacity(0.11)))
+                        }
+                    }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
                     .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(KORATheme.espresso))
                     .shadow(color: Color(red: 0.14, green: 0.10, blue: 0.07).opacity(0.14), radius: 10, y: 4)
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -1466,7 +1809,7 @@ private struct CodexEventCard: View {
                         .buttonStyle(.plain)
                     }
 
-                    if event.kind != .answer {
+                    if event.kind != .answer && event.kind != .generatedImage {
                         Button {
                             withAnimation(KORATheme.springSnappy) { expanded.toggle() }
                         } label: {
@@ -1478,8 +1821,62 @@ private struct CodexEventCard: View {
                     }
                 }
 
-                if expanded || event.kind == .answer {
-                    if event.kind == .answer {
+                // Render color swatches for Visual Inspo Briefs
+                if event.kind == .inspoBrief && !event.detail.isEmpty {
+                    let hexes = event.detail.split(separator: " ").map(String.init).filter { $0.hasPrefix("#") && $0.count == 7 }
+                    if !hexes.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(hexes, id: \.self) { hex in
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(colorFromHex(hex))
+                                        .frame(width: 11, height: 11)
+                                        .overlay(Circle().strokeBorder(KORATheme.hairlineStrong, lineWidth: 0.6))
+                                    Text(hex)
+                                        .font(KORATheme.codeFont(9.5))
+                                        .foregroundStyle(KORATheme.inkSecondary)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(KORATheme.graphite))
+                            }
+                        }
+                    }
+                }
+
+                if event.kind == .generatedImage, let firstPath = event.imagePaths.first, let nsImg = NSImage(contentsOfFile: firstPath) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            onPreviewImage?(firstPath)
+                        } label: {
+                            Image(nsImage: nsImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxHeight: 280)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(KORATheme.hairline, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        HStack {
+                            Text(event.body)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(KORATheme.inkSecondary)
+                                .lineLimit(2)
+                            Spacer()
+                            Button("Reveal") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: firstPath)])
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(KORATheme.oakDeep)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else if expanded || event.kind == .answer {
+                    if event.kind == .answer || event.kind == .inspoBrief {
                         StructuredMarkdownView(text: event.body)
                     } else if event.kind == .codeEdit {
                         diffView(event.body)
@@ -1497,7 +1894,7 @@ private struct CodexEventCard: View {
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill((event.kind == .answer || event.kind == .planCreated) ? KORATheme.tileOak.opacity(0.32) : KORATheme.plasterTint.opacity(0.75))
+                    .fill((event.kind == .answer || event.kind == .planCreated || event.kind == .inspoBrief || event.kind == .generatedImage) ? KORATheme.tileOak.opacity(0.32) : KORATheme.plasterTint.opacity(0.75))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -1509,6 +1906,15 @@ private struct CodexEventCard: View {
                 }
             }
         }
+    }
+
+    private func colorFromHex(_ hex: String) -> Color {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard cleaned.count == 6, let val = UInt64(cleaned, radix: 16) else { return KORATheme.tileOak }
+        let r = Double((val >> 16) & 0xFF) / 255.0
+        let g = Double((val >> 8) & 0xFF) / 255.0
+        let b = Double(val & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
     }
 
     private func diffView(_ raw: String) -> some View {

@@ -183,31 +183,6 @@ struct AgentWorkbenchView: View {
 
                 Spacer()
 
-                // Model Selector Pill
-                Menu {
-                    ForEach(state.ollamaModels) { model in
-                        Button(model.name) {
-                            updateSelectedAgent { $0.modelName = model.name }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Circle().fill(KORATheme.statusEmerald).frame(width: 6, height: 6)
-                        Text(agent.modelName)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(KORATheme.inkPrimary)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(KORATheme.inkMuted)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6.5)
-                    .background(Capsule().fill(KORATheme.plasterTint))
-                    .overlay(Capsule().strokeBorder(KORATheme.hairline, lineWidth: 1))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
                 // Workspace Picker Pill
                 Button {
                     pickWorkspaceFolder()
