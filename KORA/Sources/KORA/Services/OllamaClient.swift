@@ -72,7 +72,7 @@ struct OllamaAgentResponse: Sendable {
 actor OllamaClient {
     static let shared = OllamaClient()
 
-    private let baseURL = URL(string: "http://127.0.0.1:11434")!
+    private var baseURL = URL(string: "http://127.0.0.1:11434")!
     private let session: URLSession
 
     private init() {
@@ -82,34 +82,153 @@ actor OllamaClient {
         self.session = URLSession(configuration: cfg)
     }
 
-    func isHealthy() async -> Bool {
-        var req = URLRequest(url: baseURL.appendingPathComponent("api/tags"))
-        req.timeoutInterval = 2.0
-        do {
-            let (_, resp) = try await session.data(for: req)
-            return (resp as? HTTPURLResponse)?.statusCode == 200
-        } catch {
-            return false
+    private func candidateBaseURLs() -> [URL] {
+        var urls: [URL] = []
+        if let envHost = ProcessInfo.processInfo.environment["OLLAMA_HOST"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envHost.isEmpty {
+            var normalized = envHost
+            if !normalized.hasPrefix("http://") && !normalized.hasPrefix("https://") {
+                normalized = "http://\(normalized)"
+            }
+            normalized = normalized.replacingOccurrences(of: "0.0.0.0", with: "127.0.0.1")
+            if let u = URL(string: normalized) { urls.append(u) }
         }
+        urls.append(baseURL)
+        for fallback in ["http://127.0.0.1:11434", "http://localhost:11434"] {
+            if let u = URL(string: fallback), !urls.contains(u) {
+                urls.append(u)
+            }
+        }
+        return urls
+    }
+
+    nonisolated static func locateOllamaAppPath() -> String? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let appPaths = [
+            "/Applications/Ollama.app",
+            "\(home)/Applications/Ollama.app"
+        ]
+        return appPaths.first { fm.fileExists(atPath: $0) }
+    }
+
+    nonisolated static func locateOllamaBinary() -> String? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "/Applications/Ollama.app/Contents/Resources/ollama",
+            "\(home)/Applications/Ollama.app/Contents/Resources/ollama",
+            "/opt/homebrew/bin/ollama",
+            "/usr/local/bin/ollama",
+            "\(home)/.local/bin/ollama"
+        ]
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    nonisolated static func isInstalledLocally() -> Bool {
+        locateOllamaAppPath() != nil || locateOllamaBinary() != nil
+    }
+
+    func isHealthy() async -> Bool {
+        for candidate in candidateBaseURLs() {
+            var req = URLRequest(url: candidate.appendingPathComponent("api/tags"))
+            req.timeoutInterval = 2.0
+            do {
+                let (_, resp) = try await session.data(for: req)
+                if (resp as? HTTPURLResponse)?.statusCode == 200 {
+                    baseURL = candidate
+                    return true
+                }
+            } catch {
+                continue
+            }
+        }
+        return false
     }
 
     func ensureDaemonRunning() async -> Bool {
         if await isHealthy() { return true }
-        // Attempt to start local ollama serve quietly
-        let candidates = ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"]
-        if let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+
+        // 1. Prefer launching official Ollama.app in the background if installed
+        if let appPath = Self.locateOllamaAppPath() {
+            let openProc = Process()
+            openProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            openProc.arguments = ["-ga", appPath]
+            openProc.standardOutput = Pipe()
+            openProc.standardError = Pipe()
+            try? openProc.run()
+            for _ in 0..<25 {
+                try? await Task.sleep(for: .milliseconds(400))
+                if await isHealthy() { return true }
+            }
+        }
+
+        // 2. Fallback: start `ollama serve` directly from CLI binary
+        if let bin = Self.locateOllamaBinary() {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: bin)
             proc.arguments = ["serve"]
+            var env = ProcessInfo.processInfo.environment
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            env["HOME"] = home
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(home)/.local/bin:/usr/bin:/bin"
+            proc.environment = env
             proc.standardOutput = Pipe()
             proc.standardError = Pipe()
             try? proc.run()
-            for _ in 0..<12 {
-                try? await Task.sleep(for: .milliseconds(300))
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .milliseconds(400))
                 if await isHealthy() { return true }
             }
         }
         return false
+    }
+
+    /// One-click in-app Ollama installer for fresh Macs (downloads official Ollama.app directly, zero Homebrew needed).
+    func installOllamaDirectly(onStatus: @escaping @Sendable (String) async -> Void) async -> Bool {
+        if await ensureDaemonRunning() { return true }
+
+        let fm = FileManager.default
+        let tmpZip = fm.temporaryDirectory.appendingPathComponent("Ollama-darwin-\(UUID().uuidString.prefix(6)).zip")
+        defer { try? fm.removeItem(at: tmpZip) }
+
+        await onStatus("Downloading local AI runtime (Ollama)…")
+        let dl = Process()
+        dl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        dl.arguments = ["-fsSL", "https://ollama.com/download/Ollama-darwin.zip", "-o", tmpZip.path]
+        dl.standardOutput = Pipe()
+        dl.standardError = Pipe()
+        do {
+            try dl.run()
+            dl.waitUntilExit()
+        } catch {
+            return false
+        }
+        guard dl.terminationStatus == 0, fm.fileExists(atPath: tmpZip.path) else {
+            return false
+        }
+
+        await onStatus("Installing Ollama into Applications…")
+        let destRoot = fm.isWritableFile(atPath: "/Applications")
+            ? "/Applications"
+            : fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true).path
+        try? fm.createDirectory(atPath: destRoot, withIntermediateDirectories: true)
+
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        unzip.arguments = ["-xk", tmpZip.path, destRoot]
+        unzip.standardOutput = Pipe()
+        unzip.standardError = Pipe()
+        do {
+            try unzip.run()
+            unzip.waitUntilExit()
+        } catch {
+            return false
+        }
+        guard unzip.terminationStatus == 0 else { return false }
+
+        await onStatus("Starting local AI server…")
+        return await ensureDaemonRunning()
     }
 
     func listModels() async throws -> [OllamaModelInfo] {

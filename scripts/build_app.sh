@@ -5,14 +5,20 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/KORA"
 APP="$ROOT/Sable.app"
 MODCACHE="$ROOT/.module-cache"
+VERSION="${SABLE_VERSION:-2.2.0}"
+BUILD_NUM="${SABLE_BUILD_NUMBER:-4}"
+PORTABLE="${SABLE_PORTABLE_BUNDLE:-0}"
 ENGINE_DIR="${SABLE_ENGINE_DIR:-$ROOT/engine}"
+SIGN_ID="${SABLE_SIGN_IDENTITY:--}"
 mkdir -p "$MODCACHE" "$ROOT/assets"
 
-echo "▸ Generating Sable Wood-on-Concrete app icon…"
-swift -module-cache-path "$MODCACHE" "$ROOT/scripts/generate_icon.swift" "$ROOT/assets"
-iconutil -c icns "$ROOT/assets/AppIcon.iconset" -o "$ROOT/assets/AppIcon.icns"
+if [ ! -f "$ROOT/assets/AppIcon.icns" ] || [ "${SABLE_REGEN_ICON:-0}" = "1" ]; then
+  echo "▸ Generating Sable Wood-on-Concrete app icon…"
+  swift -module-cache-path "$MODCACHE" "$ROOT/scripts/generate_icon.swift" "$ROOT/assets"
+  iconutil -c icns "$ROOT/assets/AppIcon.iconset" -o "$ROOT/assets/AppIcon.icns"
+fi
 
-echo "▸ Building Sable native macOS executable (Swift 6 Release)…"
+echo "▸ Building Sable v${VERSION} native macOS executable (Swift 6 Release)…"
 TMPDIR="$MODCACHE" CLANG_MODULE_CACHE_PATH="$MODCACHE" swift build \
   --disable-sandbox \
   --package-path "$PKG" \
@@ -26,7 +32,7 @@ fi
 
 echo "▸ Assembling Sable.app bundle…"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/engine"
 
 cp "$BIN" "$APP/Contents/MacOS/Sable"
 chmod +x "$APP/Contents/MacOS/Sable"
@@ -36,12 +42,17 @@ if [ -f "$ROOT/assets/mermaid.min.js" ]; then
 fi
 
 # Bundle lightweight Python media engine sources so drag-to-Applications DMG installs stay self-contained
-mkdir -p "$APP/Contents/Resources/engine"
 for f in server.py image_engine.py video_engine.py browser_engine.py pyproject.toml uv.lock; do
   if [ -f "$ROOT/engine/$f" ]; then
     cp "$ROOT/engine/$f" "$APP/Contents/Resources/engine/$f"
   fi
 done
+
+ENGINE_PLIST_ENTRY=""
+if [ "$PORTABLE" != "1" ]; then
+  ENGINE_PLIST_ENTRY="    <key>KORAEngineDirectory</key>
+    <string>${ENGINE_DIR}</string>"
+fi
 
 cat > "$APP/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -65,11 +76,10 @@ cat > "$APP/Contents/Info.plist" << EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
-    <key>KORAEngineDirectory</key>
-    <string>${ENGINE_DIR}</string>
+    <string>${BUILD_NUM}</string>
+${ENGINE_PLIST_ENTRY}
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
@@ -79,6 +89,8 @@ cat > "$APP/Contents/Info.plist" << EOF
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Sable connects exclusively to your private local AI services running on this Mac.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>
@@ -87,7 +99,13 @@ cat > "$APP/Contents/Info.plist" << EOF
 </plist>
 EOF
 
-echo "▸ Ad-hoc signing Sable.app…"
-codesign --force --deep --sign - "$APP"
+if [ "$SIGN_ID" = "-" ]; then
+  echo "▸ Ad-hoc signing Sable.app…"
+  codesign --force --deep --sign - "$APP"
+else
+  echo "▸ Signing Sable.app with Developer ID: $SIGN_ID…"
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_ID" "$APP"
+fi
 
-echo "✓ Built $APP successfully!"
+codesign --verify --deep --strict "$APP"
+echo "✓ Built $APP (v${VERSION}) successfully!"

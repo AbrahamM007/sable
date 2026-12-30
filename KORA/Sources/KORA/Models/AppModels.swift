@@ -582,25 +582,25 @@ struct BrowserSnapshot: Codable, Hashable, Sendable {
 enum CodexMonitorTab: String, CaseIterable, Identifiable, Sendable {
     case plan
     case browser
-    case vault
     case files
+    case vault
 
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .plan:    return "Plan"
+        case .plan:    return "Project"
         case .browser: return "Browser"
-        case .vault:   return "Vault"
         case .files:   return "Files"
+        case .vault:   return "Team Vault"
         }
     }
 
     var symbol: String {
         switch self {
-        case .plan:    return "list.bullet.indent"
+        case .plan:    return "square.grid.2x2"
         case .browser: return "globe"
-        case .vault:   return "person.3"
         case .files:   return "folder"
+        case .vault:   return "person.3"
         }
     }
 }
@@ -650,6 +650,52 @@ struct DevPlanTask: Identifiable, Codable, Hashable, Sendable {
     var status: DevPlanTaskStatus = .queued
     var outputSummary: String = ""
     var durationSec: Double? = nil
+    var isFollowUp: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, description, assignedAgentId, assignedAgentName, assignedSpecialty, dependsOn, status, outputSummary, durationSec, isFollowUp
+    }
+
+    init(
+        id: String,
+        title: String,
+        description: String,
+        assignedAgentId: UUID,
+        assignedAgentName: String,
+        assignedSpecialty: String,
+        dependsOn: [String] = [],
+        status: DevPlanTaskStatus = .queued,
+        outputSummary: String = "",
+        durationSec: Double? = nil,
+        isFollowUp: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.description = description
+        self.assignedAgentId = assignedAgentId
+        self.assignedAgentName = assignedAgentName
+        self.assignedSpecialty = assignedSpecialty
+        self.dependsOn = dependsOn
+        self.status = status
+        self.outputSummary = outputSummary
+        self.durationSec = durationSec
+        self.isFollowUp = isFollowUp
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        assignedAgentId = try c.decode(UUID.self, forKey: .assignedAgentId)
+        assignedAgentName = try c.decode(String.self, forKey: .assignedAgentName)
+        assignedSpecialty = try c.decodeIfPresent(String.self, forKey: .assignedSpecialty) ?? "SPECIALIST"
+        dependsOn = try c.decodeIfPresent([String].self, forKey: .dependsOn) ?? []
+        status = try c.decodeIfPresent(DevPlanTaskStatus.self, forKey: .status) ?? .queued
+        outputSummary = try c.decodeIfPresent(String.self, forKey: .outputSummary) ?? ""
+        durationSec = try c.decodeIfPresent(Double.self, forKey: .durationSec)
+        isFollowUp = try c.decodeIfPresent(Bool.self, forKey: .isFollowUp) ?? false
+    }
 }
 
 struct TeamHandoff: Identifiable, Codable, Hashable, Sendable {
@@ -696,6 +742,7 @@ struct CodexEvent: Identifiable, Codable, Hashable, Sendable {
     var detail: String = ""
     var agentName: String? = nil
     var agentSpecialty: String? = nil
+    var taskId: String? = nil
     var durationSec: Double? = nil
     var screenshotPath: String? = nil
     var cursorCoord: String? = nil
@@ -703,7 +750,7 @@ struct CodexEvent: Identifiable, Codable, Hashable, Sendable {
     var timestamp: Date = Date()
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, body, detail, agentName, agentSpecialty, durationSec, screenshotPath, cursorCoord, imagePaths, timestamp
+        case id, kind, title, body, detail, agentName, agentSpecialty, taskId, durationSec, screenshotPath, cursorCoord, imagePaths, timestamp
     }
 
     init(
@@ -714,6 +761,7 @@ struct CodexEvent: Identifiable, Codable, Hashable, Sendable {
         detail: String = "",
         agentName: String? = nil,
         agentSpecialty: String? = nil,
+        taskId: String? = nil,
         durationSec: Double? = nil,
         screenshotPath: String? = nil,
         cursorCoord: String? = nil,
@@ -727,6 +775,7 @@ struct CodexEvent: Identifiable, Codable, Hashable, Sendable {
         self.detail = detail
         self.agentName = agentName
         self.agentSpecialty = agentSpecialty
+        self.taskId = taskId
         self.durationSec = durationSec
         self.screenshotPath = screenshotPath
         self.cursorCoord = cursorCoord
@@ -743,6 +792,7 @@ struct CodexEvent: Identifiable, Codable, Hashable, Sendable {
         detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
         agentName = try c.decodeIfPresent(String.self, forKey: .agentName)
         agentSpecialty = try c.decodeIfPresent(String.self, forKey: .agentSpecialty)
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId)
         durationSec = try c.decodeIfPresent(Double.self, forKey: .durationSec)
         screenshotPath = try c.decodeIfPresent(String.self, forKey: .screenshotPath)
         cursorCoord = try c.decodeIfPresent(String.self, forKey: .cursorCoord)
@@ -761,11 +811,17 @@ struct CodexSession: Identifiable, Codable, Hashable, Sendable {
     var modifiedFiles: [String] = []
     var inspoImagePaths: [String] = []
     var outputDirective: String = ""
+    var projectBullets: [String] = []
+    var userPrompts: [String] = []
+    var analyzedImagePaths: [String] = []
+    var cachedVisualBrief: String = ""
+    var dominantPalette: [String] = []
+    var hasCustomWorkspace: Bool = false
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
 
     enum CodingKeys: String, CodingKey {
-        case id, title, workspacePath, modelName, devPlan, events, modifiedFiles, inspoImagePaths, outputDirective, createdAt, updatedAt
+        case id, title, workspacePath, modelName, devPlan, events, modifiedFiles, inspoImagePaths, outputDirective, projectBullets, userPrompts, analyzedImagePaths, cachedVisualBrief, dominantPalette, hasCustomWorkspace, createdAt, updatedAt
     }
 
     init(
@@ -778,6 +834,12 @@ struct CodexSession: Identifiable, Codable, Hashable, Sendable {
         modifiedFiles: [String] = [],
         inspoImagePaths: [String] = [],
         outputDirective: String = "",
+        projectBullets: [String] = [],
+        userPrompts: [String] = [],
+        analyzedImagePaths: [String] = [],
+        cachedVisualBrief: String = "",
+        dominantPalette: [String] = [],
+        hasCustomWorkspace: Bool = false,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -790,6 +852,12 @@ struct CodexSession: Identifiable, Codable, Hashable, Sendable {
         self.modifiedFiles = modifiedFiles
         self.inspoImagePaths = inspoImagePaths
         self.outputDirective = outputDirective
+        self.projectBullets = projectBullets
+        self.userPrompts = userPrompts
+        self.analyzedImagePaths = analyzedImagePaths
+        self.cachedVisualBrief = cachedVisualBrief
+        self.dominantPalette = dominantPalette
+        self.hasCustomWorkspace = hasCustomWorkspace
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -797,7 +865,7 @@ struct CodexSession: Identifiable, Codable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "New Mission"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "New Project"
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath) ?? ""
         modelName = try c.decodeIfPresent(String.self, forKey: .modelName) ?? "qwen3:8b"
         devPlan = try c.decodeIfPresent(CodexDevPlan.self, forKey: .devPlan)
@@ -805,6 +873,12 @@ struct CodexSession: Identifiable, Codable, Hashable, Sendable {
         modifiedFiles = try c.decodeIfPresent([String].self, forKey: .modifiedFiles) ?? []
         inspoImagePaths = try c.decodeIfPresent([String].self, forKey: .inspoImagePaths) ?? []
         outputDirective = try c.decodeIfPresent(String.self, forKey: .outputDirective) ?? ""
+        projectBullets = try c.decodeIfPresent([String].self, forKey: .projectBullets) ?? []
+        userPrompts = try c.decodeIfPresent([String].self, forKey: .userPrompts) ?? []
+        analyzedImagePaths = try c.decodeIfPresent([String].self, forKey: .analyzedImagePaths) ?? []
+        cachedVisualBrief = try c.decodeIfPresent(String.self, forKey: .cachedVisualBrief) ?? ""
+        dominantPalette = try c.decodeIfPresent([String].self, forKey: .dominantPalette) ?? []
+        hasCustomWorkspace = try c.decodeIfPresent(Bool.self, forKey: .hasCustomWorkspace) ?? false
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }

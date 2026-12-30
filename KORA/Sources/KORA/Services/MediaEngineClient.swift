@@ -85,23 +85,25 @@ actor MediaEngineClient {
 
         var candidates: [URL] = []
 
-        // 1. Inside bundle Info.plist custom path if configured
-        if let custom = Bundle.main.object(forInfoDictionaryKey: "KORAEngineDirectory") as? String {
-            candidates.append(URL(fileURLWithPath: custom))
-        }
-        // 2. Sibling next to Sable.app
+        // 1. Standard permanent Application Support engine (used by DMG & /Applications installs)
+        candidates.append(appSupportEngine)
+        // 2. Sibling next to Sable.app (dev workspace build)
         let appDir = Bundle.main.bundleURL.deletingLastPathComponent()
         candidates.append(appDir.appendingPathComponent("engine"))
-        // 3. Inside Resources/engine
+        // 3. Inside bundle Info.plist custom path if configured and non-empty
+        if let custom = Bundle.main.object(forInfoDictionaryKey: "KORAEngineDirectory") as? String,
+           !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            candidates.append(URL(fileURLWithPath: custom))
+        }
+        // 4. Inside Resources/engine
         if let res = Bundle.main.resourceURL {
             candidates.append(res.appendingPathComponent("engine"))
         }
-        // 4. Current working directory / parent
+        // 5. Current working directory / home repo installs
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
         candidates.append(cwd.appendingPathComponent("engine"))
         candidates.append(cwd.deletingLastPathComponent().appendingPathComponent("engine"))
-        // 5. Standard user Application Support / home install locations
-        candidates.append(appSupportEngine)
+        candidates.append(home.appendingPathComponent("Sable/engine"))
         candidates.append(home.appendingPathComponent("sable/engine"))
 
         for dir in candidates {
@@ -133,23 +135,26 @@ actor MediaEngineClient {
         }
     }
 
+    private func locateUvBinary() -> String? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let uvCandidates = [
+            "\(home)/.local/bin/uv",
+            "\(home)/.cargo/bin/uv",
+            "/opt/homebrew/bin/uv",
+            "/usr/local/bin/uv"
+        ]
+        return uvCandidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
     /// First-time DMG auto-bootstrap if a brand-new Mac has `uv` installed and no engine `.venv` yet.
     private func bootstrapBundledEngineIfPossible() -> URL? {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         let destDir = home.appendingPathComponent("Library/Application Support/Sable/engine", isDirectory: true)
         syncBundledEngineScripts(to: destDir)
-        guard fm.fileExists(atPath: destDir.appendingPathComponent("pyproject.toml").path) else { return nil }
-
-        let uvCandidates = [
-            home.appendingPathComponent(".local/bin/uv").path,
-            home.appendingPathComponent(".cargo/bin/uv").path,
-            "/opt/homebrew/bin/uv",
-            "/usr/local/bin/uv"
-        ]
-        guard let uvBin = uvCandidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
-            return nil
-        }
+        guard fm.fileExists(atPath: destDir.appendingPathComponent("pyproject.toml").path),
+              let uvBin = locateUvBinary() else { return nil }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: uvBin)
@@ -166,6 +171,70 @@ actor MediaEngineClient {
 
         let venvPython = destDir.appendingPathComponent(".venv/bin/python").path
         return fm.isExecutableFile(atPath: venvPython) ? destDir : nil
+    }
+
+    /// Full one-click in-app engine setup (installs uv if missing, provisions MLX/MPS Python environment + Chromium, boots server).
+    func setupEngineAutomatically(onStatus: @escaping @Sendable (String) async -> Void) async -> Bool {
+        if await ensureRunning() { return true }
+
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let destDir = home.appendingPathComponent("Library/Application Support/Sable/engine", isDirectory: true)
+        syncBundledEngineScripts(to: destDir)
+        guard fm.fileExists(atPath: destDir.appendingPathComponent("pyproject.toml").path) else {
+            return false
+        }
+
+        var uvBin = locateUvBinary()
+        if uvBin == nil {
+            await onStatus("Installing fast Python engine manager (uv)…")
+            let installUv = Process()
+            installUv.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            installUv.arguments = ["-lc", "curl -LsSf https://astral.sh/uv/install.sh | sh"]
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = home.path
+            installUv.environment = env
+            installUv.standardOutput = Pipe()
+            installUv.standardError = Pipe()
+            try? installUv.run()
+            installUv.waitUntilExit()
+            uvBin = locateUvBinary()
+        }
+
+        guard let uv = uvBin else { return false }
+
+        await onStatus("Provisioning Apple Silicon image, video & browser engine…")
+        let syncProc = Process()
+        syncProc.executableURL = URL(fileURLWithPath: uv)
+        syncProc.arguments = ["sync"]
+        syncProc.currentDirectoryURL = destDir
+        var env = ProcessInfo.processInfo.environment
+        env["HOME"] = home.path
+        env["PATH"] = "\(home.path)/.local/bin:\(home.path)/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        syncProc.environment = env
+        syncProc.standardOutput = Pipe()
+        syncProc.standardError = Pipe()
+        do {
+            try syncProc.run()
+            syncProc.waitUntilExit()
+        } catch {
+            return false
+        }
+        guard syncProc.terminationStatus == 0 else { return false }
+
+        await onStatus("Installing local Chromium browser for Studio…")
+        let pwProc = Process()
+        pwProc.executableURL = URL(fileURLWithPath: uv)
+        pwProc.arguments = ["run", "playwright", "install", "chromium"]
+        pwProc.currentDirectoryURL = destDir
+        pwProc.environment = env
+        pwProc.standardOutput = Pipe()
+        pwProc.standardError = Pipe()
+        try? pwProc.run()
+        pwProc.waitUntilExit()
+
+        await onStatus("Starting local Apple Silicon media engine…")
+        return await ensureRunning()
     }
 
     func health() async -> EngineHealthInfo? {

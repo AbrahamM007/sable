@@ -3,6 +3,14 @@ import Foundation
 struct PlannedSquadResult: Sendable {
     let plan: CodexDevPlan
     let newlyInventedAgents: [VaultAgent]
+    let contextBullets: [String]
+}
+
+struct FollowUpPlanResult: Sendable {
+    let newTasks: [DevPlanTask]
+    let addedAgentIds: [UUID]
+    let newlyInventedAgents: [VaultAgent]
+    let newContextBullets: [String]
 }
 
 enum CodexOrchestrator {
@@ -120,8 +128,11 @@ enum CodexOrchestrator {
 
         Respond ONLY with valid JSON matching this exact schema:
         {
-          "plan_title": "Short crisp mission title (3-6 words)",
+          "plan_title": "Short crisp project title (3-6 words)",
           "architecture_summary": "1-2 sentence technical & creative approach",
+          "context_bullets": [
+            "Crisp bullet summarizing a concrete requirement from the user (3-5 short bullets)"
+          ],
           "agents": [
             {
               "name": "Agent Name (e.g. Visual Art Director)",
@@ -138,7 +149,7 @@ enum CodexOrchestrator {
             {
               "id": "T1",
               "title": "Short imperative task title",
-              "description": "Concrete instructions for what this agent must produce or verify, honoring the user's inspo images and exact output instructions",
+              "description": "Concrete instructions for what this agent must produce or verify, honoring the user's inspo images and exact instructions",
               "agent_name": "Exact name matching one of the agents above",
               "depends_on": []
             }
@@ -147,9 +158,10 @@ enum CodexOrchestrator {
 
         Rules:
         - Create 2 to 4 complementary specialist agents and 2 to 5 ordered concrete tasks.
+        - Only include web browsing / web recon tasks if the user actually asked for web research or live info — don't add unnecessary browsing steps!
         - If a Vault agent is marked [USER PINNED - MUST INCLUDE], include them with reuse_existing: true.
         - When inspiration images are attached, give design/creative specialists `inspect_inspo_image` (and `generate_image` if the user wants visual/image outputs) and make sure tasks explicitly translate the inspiration palette, mood, and composition into the deliverables.
-        - Every task MUST respect the user's exact output instructions and requested deliverable format.
+        - Every task MUST respect the user's exact instructions and requested deliverable format.
         - Keep tasks crisp, non-overlapping, and ordered so downstream tasks build on earlier ones.
         """
 
@@ -162,12 +174,12 @@ enum CodexOrchestrator {
             \(visualInspoBrief)
             """
         }
-        let trimmedDirective = outputDirective.trimmingCharacters(in: .whitespacesAndNewlines)
-        let outputBlock = trimmedDirective.isEmpty ? "" : "\n\nEXPLICIT USER OUTPUT INSTRUCTIONS (MUST OBEY):\n\(trimmedDirective)"
+        let existingFiles = listWorkspaceSummary(workspacePath)
+        let filesBlock = existingFiles.isEmpty ? "" : "\n\nEXISTING FILES ALREADY IN WORKSPACE (inspect and build upon these!):\n\(existingFiles)"
 
         let userMsg = """
-        USER MISSION:
-        \(goal)\(outputBlock)\(inspoBlock)
+        USER PROJECT REQUEST:
+        \(goal)\(inspoBlock)\(filesBlock)
 
         WORKSPACE: \(workspacePath)
 
@@ -195,6 +207,301 @@ enum CodexOrchestrator {
         return fallbackPlan(goal: goal, existingVault: existingVault, hasInspoImages: !inspoImagePaths.isEmpty)
     }
 
+    /// SMART INCREMENTAL FOLLOW-UP PLANNER:
+    /// Never restarts the project or repeats already-completed tasks!
+    /// Inspects what is already DONE + existing workspace files + existing assembled team,
+    /// and generates ONLY the targeted delta tasks needed for the user's new follow-up request.
+    static func planFollowUpTasks(
+        followUpGoal: String,
+        model: String,
+        workspacePath: String,
+        existingPlan: CodexDevPlan,
+        existingVault: [VaultAgent],
+        allContextBullets: [String],
+        inspoImagePaths: [String],
+        visualInspoBrief: String
+    ) async -> FollowUpPlanResult {
+        let nextNum = existingPlan.tasks.count + 1
+        let projectTeam = existingPlan.selectedAgentIds.compactMap { aid in
+            existingVault.first(where: { $0.id == aid })
+        }
+
+        let completedSummary = existingPlan.tasks.map { t -> String in
+            let st = t.status.rawValue.uppercased()
+            let out = t.outputSummary.isEmpty ? "" : " — Result: \(String(t.outputSummary.prefix(240)))"
+            return "- [\(t.id)] (\(st)) \(t.title) [Agent: \(t.assignedAgentName)]\(out)"
+        }.joined(separator: "\n")
+
+        let teamDesc = projectTeam.map { a in
+            "- \(a.name) (\(a.specialty)): \(a.tagline)"
+        }.joined(separator: "\n")
+
+        let existingFiles = listWorkspaceSummary(workspacePath)
+
+        let plannerSystem = """
+        You are Sable Studio Lead Architect managing an IN-PROGRESS project.
+        The user just sent a FOLLOW-UP instruction or change request for this ongoing project.
+
+        CRITICAL RULES — READ CAREFULLY:
+        1. DO NOT restart the project from scratch.
+        2. DO NOT repeat, duplicate, or redo any task that is already marked DONE (never redo web recon, initial setup, or already-finished research/files unless the user explicitly says "redo" or "replace").
+        3. Create ONLY the 1 to 3 focused NEW delta tasks (starting at ID "T\(nextNum)") needed to implement the user's NEW follow-up request directly on top of the existing workspace files and prior handoffs.
+        4. Strongly prefer reusing the existing assembled team members listed below. Only invent a new specialist if the follow-up requires a genuinely new skill nobody on the team has.
+
+        Available tools:
+        web_search, browser_open, browser_move_cursor, browser_click, browser_type, browser_scroll, browser_extract, list_files, read_file, edit_file, write_file, search_code, run_terminal, inspect_inspo_image, generate_image
+
+        Respond ONLY with valid JSON matching this exact schema:
+        {
+          "new_context_bullets": [
+            "1-2 short crisp bullets summarizing ONLY the new requirement(s) the user just added"
+          ],
+          "new_agents": [
+            {
+              "name": "Only include if a brand-new specialist is truly needed",
+              "specialty": "SHORT BADGE",
+              "tagline": "One-line capability summary",
+              "system_prompt": "Expert directive",
+              "skills": ["Skill 1", "Skill 2"],
+              "tools": ["tool_name_1"],
+              "accent": "cyan | emerald | amber | chrome"
+            }
+          ],
+          "new_tasks": [
+            {
+              "id": "T\(nextNum)",
+              "title": "Short imperative title for this follow-up step",
+              "description": "Exact instructions building on existing files & completed work",
+              "agent_name": "Exact name of an existing team agent or a newly added agent above",
+              "depends_on": []
+            }
+          ]
+        }
+        """
+
+        let bulletsBlock = allContextBullets.map { "• \($0)" }.joined(separator: "\n")
+        let inspoBlock = inspoImagePaths.isEmpty ? "" : "\n\nPROJECT INSPO IMAGES (\(inspoImagePaths.count) total):\n\(visualInspoBrief)"
+
+        let userMsg = """
+        PROJECT: \(existingPlan.title)
+        WORKSPACE: \(workspacePath)
+
+        EXISTING PROJECT CONTEXT SO FAR:
+        \(bulletsBlock)
+
+        ALREADY COMPLETED / EXISTING TASKS (DO NOT REDO THESE!):
+        \(completedSummary)
+
+        FILES ALREADY IN WORKSPACE:
+        \(existingFiles.isEmpty ? "(none yet)" : existingFiles)
+
+        ASSEMBLED PROJECT TEAM (PREFER REUSING THESE AGENTS):
+        \(teamDesc.isEmpty ? "(none yet)" : teamDesc)\(inspoBlock)
+
+        NEW FOLLOW-UP REQUEST FROM USER:
+        \(followUpGoal)
+        """
+
+        let payload: [String: Any] = [
+            "model": model,
+            "format": "json",
+            "stream": false,
+            "messages": [
+                ["role": "system", "content": plannerSystem],
+                ["role": "user", "content": userMsg]
+            ]
+        ]
+
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let resp = try? await OllamaClient.shared.agentTurn(payloadData: data),
+           let parsed = parseFollowUpJSON(
+               resp.content,
+               followUpGoal: followUpGoal,
+               nextTaskNumber: nextNum,
+               projectTeam: projectTeam,
+               existingVault: existingVault
+           ) {
+            return parsed
+        }
+
+        // Resilient focused single-task fallback (NEVER recreates the whole project!)
+        let chosenAgent = pickBestExistingAgent(for: followUpGoal, team: projectTeam, vault: existingVault)
+        var invented: [VaultAgent] = []
+        var addedIds: [UUID] = []
+        let agent: VaultAgent
+        if let existing = chosenAgent {
+            agent = existing
+            if !existingPlan.selectedAgentIds.contains(existing.id) {
+                addedIds.append(existing.id)
+            }
+        } else {
+            let fresh = VaultAgent(
+                name: "Project Specialist",
+                specialty: "BUILDER",
+                tagline: "Executes targeted updates directly on existing project files",
+                systemPrompt: "You make focused, surgical updates directly on existing project deliverables without redoing completed work.",
+                skills: ["Iteration", "Editing", "Verification"],
+                preferredTools: allToolNames,
+                accentToken: "cyan",
+                inventedForMission: String(followUpGoal.prefix(64))
+            )
+            invented.append(fresh)
+            addedIds.append(fresh.id)
+            agent = fresh
+        }
+
+        let deltaTask = DevPlanTask(
+            id: "T\(nextNum)",
+            title: String(followUpGoal.prefix(48)),
+            description: "Build directly on existing workspace files and prior completed work to fulfill this follow-up request (do NOT redo completed steps): \(followUpGoal)",
+            assignedAgentId: agent.id,
+            assignedAgentName: agent.name,
+            assignedSpecialty: agent.specialty,
+            dependsOn: [],
+            status: .queued,
+            isFollowUp: true
+        )
+        return FollowUpPlanResult(
+            newTasks: [deltaTask],
+            addedAgentIds: addedIds,
+            newlyInventedAgents: invented,
+            newContextBullets: [compactBullet(from: followUpGoal)]
+        )
+    }
+
+    private struct RawFollowUpDTO: Decodable {
+        let new_context_bullets: [String]?
+        let new_agents: [RawPlanDTO.RawAgent]?
+        let new_tasks: [RawPlanDTO.RawTask]?
+    }
+
+    private static func parseFollowUpJSON(
+        _ rawText: String,
+        followUpGoal: String,
+        nextTaskNumber: Int,
+        projectTeam: [VaultAgent],
+        existingVault: [VaultAgent]
+    ) -> FollowUpPlanResult? {
+        guard let first = rawText.firstIndex(of: "{"), let last = rawText.lastIndex(of: "}") else { return nil }
+        let jsonSlice = String(rawText[first...last])
+        guard let data = jsonSlice.data(using: .utf8),
+              let dto = try? JSONDecoder().decode(RawFollowUpDTO.self, from: data),
+              let rawTasks = dto.new_tasks, !rawTasks.isEmpty else {
+            return nil
+        }
+
+        var byLowerName: [String: VaultAgent] = [:]
+        for a in projectTeam { byLowerName[a.name.lowercased()] = a }
+        for a in existingVault where byLowerName[a.name.lowercased()] == nil {
+            byLowerName[a.name.lowercased()] = a
+        }
+
+        var invented: [VaultAgent] = []
+        var addedAgentIds: [UUID] = []
+        let existingTeamIds = Set(projectTeam.map(\.id))
+
+        for ra in (dto.new_agents ?? []).prefix(2) {
+            let cleanName = ra.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanName.isEmpty else { continue }
+            let key = cleanName.lowercased()
+            if let found = byLowerName[key] {
+                if !existingTeamIds.contains(found.id) && !addedAgentIds.contains(found.id) {
+                    addedAgentIds.append(found.id)
+                }
+            } else {
+                let validTools = (ra.tools ?? []).filter { allToolNames.contains($0) }
+                let chosenTools = validTools.isEmpty ? allToolNames : validTools
+                let accent = ["cyan", "emerald", "amber", "chrome"].contains((ra.accent ?? "").lowercased())
+                    ? (ra.accent ?? "cyan").lowercased()
+                    : pickAccent(for: ra.specialty ?? cleanName)
+                let newAgent = VaultAgent(
+                    name: cleanName,
+                    specialty: (ra.specialty ?? "SPECIALIST").uppercased(),
+                    tagline: ra.tagline ?? "Specialist added for follow-up update",
+                    systemPrompt: ra.system_prompt ?? "You are \(cleanName), an expert specialist.",
+                    skills: (ra.skills?.isEmpty == false) ? Array(ra.skills!.prefix(4)) : ["Iteration", "Local Tools"],
+                    preferredTools: chosenTools,
+                    accentToken: accent,
+                    inventedForMission: String(followUpGoal.prefix(64))
+                )
+                invented.append(newAgent)
+                addedAgentIds.append(newAgent.id)
+                byLowerName[key] = newAgent
+            }
+        }
+
+        let fallbackAgent = projectTeam.first ?? invented.first ?? existingVault.first
+        guard let defaultAgent = fallbackAgent else { return nil }
+
+        var tasks: [DevPlanTask] = []
+        for (idx, rt) in rawTasks.prefix(3).enumerated() {
+            let tid = "T\(nextTaskNumber + idx)"
+            let assigned = byLowerName[(rt.agent_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? defaultAgent
+            if !existingTeamIds.contains(assigned.id) && !addedAgentIds.contains(assigned.id) {
+                addedAgentIds.append(assigned.id)
+            }
+            tasks.append(
+                DevPlanTask(
+                    id: tid,
+                    title: rt.title,
+                    description: rt.description ?? rt.title,
+                    assignedAgentId: assigned.id,
+                    assignedAgentName: assigned.name,
+                    assignedSpecialty: assigned.specialty,
+                    dependsOn: rt.depends_on ?? [],
+                    status: .queued,
+                    isFollowUp: true
+                )
+            )
+        }
+
+        let bullets = (dto.new_context_bullets ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return FollowUpPlanResult(
+            newTasks: tasks,
+            addedAgentIds: addedAgentIds,
+            newlyInventedAgents: invented,
+            newContextBullets: bullets.isEmpty ? [compactBullet(from: followUpGoal)] : Array(bullets.prefix(3))
+        )
+    }
+
+    private static func pickBestExistingAgent(for goal: String, team: [VaultAgent], vault: [VaultAgent]) -> VaultAgent? {
+        let lower = goal.lowercased()
+        let pool = team.isEmpty ? vault : team
+        if lower.contains("design") || lower.contains("style") || lower.contains("color") || lower.contains("ui") || lower.contains("pretty") || lower.contains("image") {
+            if let hit = pool.first(where: { $0.specialty.lowercased().contains("design") || $0.name.lowercased().contains("design") || $0.name.lowercased().contains("art") }) {
+                return hit
+            }
+        }
+        if lower.contains("web") || lower.contains("browse") || lower.contains("search") || lower.contains("url") {
+            if let hit = pool.first(where: { $0.specialty.lowercased().contains("web") }) {
+                return hit
+            }
+        }
+        if lower.contains("test") || lower.contains("verify") || lower.contains("fix") || lower.contains("bug") {
+            if let hit = pool.first(where: { $0.specialty.lowercased().contains("qa") || $0.specialty.lowercased().contains("eng") || $0.specialty.lowercased().contains("ml") }) {
+                return hit
+            }
+        }
+        return pool.first
+    }
+
+    private static func listWorkspaceSummary(_ workspacePath: String) -> String {
+        guard !workspacePath.isEmpty else { return "" }
+        let items = (try? FileManager.default.contentsOfDirectory(atPath: workspacePath)) ?? []
+        let clean = items.filter { !$0.hasPrefix(".") }.sorted().prefix(40)
+        return clean.joined(separator: ", ")
+    }
+
+    static func compactBullet(from text: String) -> String {
+        let single = text
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if single.count <= 115 { return single }
+        return String(single.prefix(112)) + "…"
+    }
+
     private struct RawPlanDTO: Decodable {
         struct RawAgent: Decodable {
             let name: String
@@ -215,6 +522,7 @@ enum CodexOrchestrator {
         }
         let plan_title: String?
         let architecture_summary: String?
+        let context_bullets: [String]?
         let agents: [RawAgent]?
         let tasks: [RawTask]?
     }
@@ -291,7 +599,14 @@ enum CodexOrchestrator {
             newlyInventedAgentIds: inventedAgents.map(\.id),
             tasks: tasks
         )
-        return PlannedSquadResult(plan: plan, newlyInventedAgents: inventedAgents)
+        let bullets = (dto.context_bullets ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return PlannedSquadResult(
+            plan: plan,
+            newlyInventedAgents: inventedAgents,
+            contextBullets: bullets.isEmpty ? [compactBullet(from: goal)] : Array(bullets.prefix(5))
+        )
     }
 
     private static func pickAccent(for specialty: String) -> String {
@@ -398,6 +713,10 @@ enum CodexOrchestrator {
             newlyInventedAgentIds: invented.map(\.id),
             tasks: tasks
         )
-        return PlannedSquadResult(plan: plan, newlyInventedAgents: invented)
+        return PlannedSquadResult(
+            plan: plan,
+            newlyInventedAgents: invented,
+            contextBullets: [compactBullet(from: goal)]
+        )
     }
 }

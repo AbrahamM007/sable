@@ -16,6 +16,12 @@ struct MainWorkspaceView: View {
             VStack(spacing: 0) {
                 floatingEditorialHeader
 
+                // Calm one-click Local AI reconnect / setup banner (ONLY shown if Ollama is offline after boot)
+                if !state.showLaunchSequence && (!state.ollamaOnline || state.isSettingUpLocalAI) {
+                    localAISetupBanner
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
                 // Active Space Canvas (full-bleed on textured white concrete)
                 ZStack {
                     switch state.activeStudio {
@@ -164,6 +170,54 @@ struct MainWorkspaceView: View {
             .padding(.trailing, 20)
         }
         .frame(height: 62)
+    }
+
+    private var localAISetupBanner: some View {
+        let installed = OllamaClient.isInstalledLocally()
+        return HStack(spacing: 12) {
+            TelemetryLED(
+                color: state.isSettingUpLocalAI ? KORATheme.cedarAccent : KORATheme.thermalAmber,
+                pulsing: state.isSettingUpLocalAI,
+                size: 6
+            )
+
+            VStack(alignment: .leading, spacing: 2) {
+                if state.isSettingUpLocalAI {
+                    Text(state.localAISetupStatus.isEmpty ? "Setting up local AI engine…" : state.localAISetupStatus)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(KORATheme.inkPrimary)
+                } else if installed {
+                    Text("Local AI server is asleep")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(KORATheme.inkPrimary)
+                    Text("Start Ollama locally so Ask, Studio, and Helpers can connect right away.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(KORATheme.inkSecondary)
+                } else {
+                    Text("One-time local AI setup needed on this Mac")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(KORATheme.inkPrimary)
+                    Text("Sable can automatically install and start the local AI runtime (Ollama + Apple Silicon engine) with one click.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(KORATheme.inkSecondary)
+                }
+            }
+
+            Spacer()
+
+            if !state.isSettingUpLocalAI {
+                Button(installed ? "Connect now" : "Set up automatically") {
+                    state.runOneClickLocalSetup()
+                }
+                .buttonStyle(MonolithButtonStyle(prominent: true, compact: true))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(KORATheme.tileOak.opacity(0.65)))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(KORATheme.oakWarm.opacity(0.55), lineWidth: 1))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
     }
 }
 

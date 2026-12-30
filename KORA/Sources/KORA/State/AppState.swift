@@ -16,6 +16,8 @@ final class AppState {
     var telemetry: SystemSnapshot = SystemTelemetry.snapshot()
     var ollamaOnline: Bool = false
     var mediaEngineOnline: Bool = false
+    var isSettingUpLocalAI: Bool = false
+    var localAISetupStatus: String = ""
     var loadedImageModel: String? = nil
     var loadedVideoModel: String? = nil
     var bootChecks: [(label: String, detail: String, ready: Bool)] = [
@@ -124,16 +126,17 @@ final class AppState {
     var codexSessions: [CodexSession] = []
     var activeCodexSessionId: UUID? = nil
     var codexModelName: String = "qwen3:8b"
-    var codexWorkspacePath: String = FileManager.default.homeDirectoryForCurrentUser.path
+    var codexWorkspacePath: String = ""
     var codexPromptDraft: String = ""
-    var codexInspoImagePaths: [String] = []
-    var codexOutputDirective: String = ""
+    var codexStagedImagePaths: [String] = []
     var isCodexRunning: Bool = false
     var codexMonitorTab: CodexMonitorTab = .plan
     var agentVault: [VaultAgent] = []
     var pinnedVaultAgentIds: Set<UUID> = []
     var activeCodexAgentName: String? = nil
     var activeCodexAgentSpecialty: String? = nil
+    var activeCodexTaskId: String? = nil
+    var activeCodexLiveAction: String = ""
     var browserSnapshot: BrowserSnapshot? = nil
     var browserURLInput: String = ""
     var showBrowserElementTags: Bool = true
@@ -206,17 +209,24 @@ final class AppState {
 
         if codexSessions.isEmpty {
             let initialCodex = CodexSession(
-                title: "New Codex Task",
-                workspacePath: codexWorkspacePath,
+                title: "New Project",
+                workspacePath: "",
                 modelName: codexModelName
             )
             codexSessions = [initialCodex]
         }
         activeCodexSessionId = codexSessions.first?.id
         if let active = codexSessions.first {
-            codexInspoImagePaths = active.inspoImagePaths.filter { FileManager.default.fileExists(atPath: $0) }
-            codexOutputDirective = active.outputDirective
+            // Migrate legacy empty sessions pointing at raw home dir to auto-folder mode
+            let homePath = FileManager.default.homeDirectoryForCurrentUser.path
+            if active.events.isEmpty && active.workspacePath == homePath && !active.hasCustomWorkspace {
+                codexSessions[0].workspacePath = ""
+                codexWorkspacePath = ""
+            } else {
+                codexWorkspacePath = active.workspacePath
+            }
         }
+        codexStagedImagePaths = []
 
         if agents.isEmpty {
             let defaultWorkspace = FileManager.default.homeDirectoryForCurrentUser.path
@@ -289,11 +299,85 @@ final class AppState {
         }
     }
 
+    func ensureOllamaConnected() async -> Bool {
+        let ready = await OllamaClient.shared.ensureDaemonRunning()
+        ollamaOnline = ready
+        if ready, let models = try? await OllamaClient.shared.listModels() {
+            ollamaModels = models
+            if !models.contains(where: { $0.name == selectedChatModel }) {
+                if let qwen3 = models.first(where: { $0.name.contains("qwen3") }) {
+                    selectedChatModel = qwen3.name
+                } else if let first = models.first {
+                    selectedChatModel = first.name
+                }
+            }
+        }
+        return ready
+    }
+
+    /// One-click in-app setup & repair for Ollama + Apple Silicon Media Engine (for fresh DMG installs or offline engines).
+    func runOneClickLocalSetup() {
+        guard !isSettingUpLocalAI else { return }
+        isSettingUpLocalAI = true
+        localAISetupStatus = "Checking local AI services…"
+
+        Task {
+            // 1. Connect or install Ollama
+            if !(await OllamaClient.shared.ensureDaemonRunning()) {
+                if OllamaClient.isInstalledLocally() {
+                    localAISetupStatus = "Starting local AI server…"
+                    _ = await OllamaClient.shared.ensureDaemonRunning()
+                } else {
+                    _ = await OllamaClient.shared.installOllamaDirectly { msg in
+                        await MainActor.run { self.localAISetupStatus = msg }
+                    }
+                }
+            }
+            _ = await ensureOllamaConnected()
+
+            // 2. Connect or provision Apple Silicon Media Engine (MLX + PyTorch MPS + Chromium)
+            if await MediaEngineClient.shared.health() == nil {
+                localAISetupStatus = "Starting Apple Silicon image & studio engine…"
+                let started = await MediaEngineClient.shared.ensureRunning()
+                if !started {
+                    _ = await MediaEngineClient.shared.setupEngineAutomatically { msg in
+                        await MainActor.run { self.localAISetupStatus = msg }
+                    }
+                }
+            }
+
+            await refreshAllEngines()
+            isSettingUpLocalAI = false
+            localAISetupStatus = ""
+
+            if ollamaOnline {
+                if ollamaModels.isEmpty {
+                    notify("Local AI connected! Open Library (⌘6) → Download all to pull models.")
+                } else {
+                    notify("Local AI connected and ready (\(ollamaModels.count) local models)")
+                }
+            } else {
+                notify("Could not start Ollama automatically — open Ollama from Applications or run install.sh")
+            }
+        }
+    }
+
     func refreshAllEngines() async {
         telemetry = SystemTelemetry.snapshot()
+        let wasOffline = !ollamaOnline
         ollamaOnline = await OllamaClient.shared.isHealthy()
+        if !ollamaOnline && OllamaClient.isInstalledLocally() {
+            ollamaOnline = await OllamaClient.shared.ensureDaemonRunning()
+        }
         if ollamaOnline, let models = try? await OllamaClient.shared.listModels() {
             ollamaModels = models
+            if wasOffline || !models.contains(where: { $0.name == selectedChatModel }) {
+                if let qwen3 = models.first(where: { $0.name.contains("qwen3") }) {
+                    selectedChatModel = qwen3.name
+                } else if let first = models.first {
+                    selectedChatModel = first.name
+                }
+            }
         }
         if let health = await MediaEngineClient.shared.health() {
             mediaEngineOnline = true
@@ -324,13 +408,36 @@ final class AppState {
         telemetryTimer?.cancel()
         telemetryTimer = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2.5))
+                try? await Task.sleep(for: .seconds(3.0))
                 guard let self else { break }
                 self.telemetry = SystemTelemetry.snapshot()
+
+                let isUp = await OllamaClient.shared.isHealthy()
+                let transitionedUp = !self.ollamaOnline && isUp
+                self.ollamaOnline = isUp
+                if isUp && (transitionedUp || self.ollamaModels.isEmpty) {
+                    if let models = try? await OllamaClient.shared.listModels() {
+                        self.ollamaModels = models
+                        if !models.contains(where: { $0.name == self.selectedChatModel }) {
+                            if let qwen3 = models.first(where: { $0.name.contains("qwen3") }) {
+                                self.selectedChatModel = qwen3.name
+                            } else if let first = models.first {
+                                self.selectedChatModel = first.name
+                            }
+                        }
+                    }
+                }
+
                 if let health = await MediaEngineClient.shared.health() {
+                    let mediaJustCameUp = !self.mediaEngineOnline
                     self.mediaEngineOnline = true
                     self.loadedImageModel = health.loadedImageModel
                     self.loadedVideoModel = health.loadedVideoModel
+                    if mediaJustCameUp || self.imageModels.isEmpty {
+                        await self.refreshMediaModels()
+                    }
+                } else {
+                    self.mediaEngineOnline = false
                 }
             }
         }
@@ -542,7 +649,9 @@ final class AppState {
             Use tools whenever executing code, verifying calculations, checking live web facts, or inspecting/creating local files will make your answer genuinely more accurate or useful—otherwise reason deeply and deliver a thorough, polished response.
             """
         }
-        let workspacePath = codexWorkspacePath
+        let workspacePath = codexWorkspacePath.isEmpty
+            ? FileManager.default.homeDirectoryForCurrentUser.path
+            : codexWorkspacePath
 
         chatDraft = ""
         attachedImagePaths = []
@@ -553,6 +662,23 @@ final class AppState {
         persistVault()
 
         chatTask = Task {
+            // Auto-reconnect Ollama if it was asleep or just started
+            if !ollamaOnline || ollamaModels.isEmpty {
+                _ = await ensureOllamaConnected()
+            }
+            let effectiveModel: String
+            if ollamaModels.contains(where: { $0.name == model }) {
+                effectiveModel = model
+            } else {
+                let reRouted = routeBestLocalModel(
+                    for: effectivePrompt,
+                    attachments: userMsg.attachments,
+                    imagePaths: userMsg.imagePaths,
+                    mode: mode
+                )
+                effectiveModel = reRouted.model
+            }
+
             // Smart 24GB handoff: unload heavy media pipelines if currently occupying RAM
             if loadedImageModel != nil || loadedVideoModel != nil {
                 await MediaEngineClient.shared.unloadAll()
@@ -568,7 +694,7 @@ final class AppState {
                     var inInlineThink = false
                     var rawBuffer = ""
                     try await OllamaClient.shared.streamChat(
-                        model: model,
+                        model: effectiveModel,
                         systemPrompt: sysPrompt,
                         messages: history,
                         think: false,
@@ -666,7 +792,7 @@ final class AppState {
 
                         func runStreamTurn() async throws {
                             var payload: [String: Any] = [
-                                "model": model,
+                                "model": effectiveModel,
                                 "messages": thread,
                                 "stream": true,
                                 "options": [
@@ -1588,9 +1714,16 @@ final class AppState {
         isAgentRunning = true
         persistVault()
 
-        let resolvedModel = routeBestHelperModel(for: goal, agent: agent)
+        let initialResolvedModel = routeBestHelperModel(for: goal, agent: agent)
 
         agentTask = Task {
+            if !ollamaOnline || ollamaModels.isEmpty {
+                _ = await ensureOllamaConnected()
+            }
+            let resolvedModel = ollamaModels.contains(where: { $0.name == initialResolvedModel })
+                ? initialResolvedModel
+                : routeBestHelperModel(for: goal, agent: agent)
+
             let schemas = AgentRuntime.toolSchemas(for: agent.enabledTools)
             var thread: [[String: Any]] = [
                 ["role": "system", "content": agent.systemPrompt + "\n\nWorkspace directory: \(agent.workspacePath)\nUse the provided tools step-by-step when needed, then deliver a clear final answer."],
@@ -1756,78 +1889,148 @@ final class AppState {
         persistVault()
     }
 
-    // MARK: - Local Codex & Live Browser Actions
+    // MARK: - Studio Project, Auto-Folder & Context Actions
     func newCodexSession() {
         let session = CodexSession(
-            title: "New Codex Task",
-            workspacePath: codexWorkspacePath,
-            modelName: codexModelName
+            title: "New Project",
+            workspacePath: "",
+            modelName: codexModelName,
+            hasCustomWorkspace: false
         )
         codexSessions.insert(session, at: 0)
         activeCodexSessionId = session.id
-        codexInspoImagePaths = []
-        codexOutputDirective = ""
+        codexWorkspacePath = ""
+        codexStagedImagePaths = []
+        codexPromptDraft = ""
+        withAnimation(KORATheme.springSnappy) {
+            codexMonitorTab = .plan
+        }
         persistVault()
     }
 
     func selectCodexSession(_ id: UUID) {
         activeCodexSessionId = id
+        codexStagedImagePaths = []
         if let session = codexSessions.first(where: { $0.id == id }) {
-            codexInspoImagePaths = session.inspoImagePaths.filter { FileManager.default.fileExists(atPath: $0) }
-            codexOutputDirective = session.outputDirective
+            codexWorkspacePath = session.workspacePath
         }
     }
 
-    func addCodexInspoImages(urls: [URL]) {
-        let paths = VisionInspoService.collectImagePaths(from: urls)
-        addCodexInspoPaths(paths)
+    func setCustomCodexWorkspace(_ path: String) {
+        if activeCodexSessionId == nil || !codexSessions.contains(where: { $0.id == activeCodexSessionId }) {
+            newCodexSession()
+        }
+        guard let idx = codexSessions.firstIndex(where: { $0.id == activeCodexSessionId }) else { return }
+        codexSessions[idx].workspacePath = path
+        codexSessions[idx].hasCustomWorkspace = true
+        codexWorkspacePath = path
+        persistVault()
+
+        let folderName = URL(fileURLWithPath: path).lastPathComponent
+        let existingCount = ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [])
+            .filter { !$0.hasPrefix(".") }.count
+        if existingCount > 0 {
+            notify("Opened existing folder: \(folderName) (\(existingCount) item\(existingCount == 1 ? "" : "s"))")
+        } else {
+            notify("Project folder set to \(folderName)")
+        }
     }
 
-    func addCodexInspoPaths(_ paths: [String]) {
+    /// Automatically creates a clean, unique project folder inside ~/Downloads for brand-new projects.
+    private func createAutoDownloadsFolder(for prompt: String) -> String {
+        let fm = FileManager.default
+        let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+
+        let stopWords: Set<String> = [
+            "a", "an", "the", "me", "my", "for", "to", "of", "in", "on", "with", "and", "or",
+            "build", "create", "make", "design", "write", "please", "pls", "can", "you", "want",
+            "i", "need", "help", "let", "lets", "new", "project", "use", "using", "this", "that", "it"
+        ]
+        let cleaned = prompt
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 2 && !stopWords.contains($0) }
+
+        let baseSlug: String
+        if cleaned.isEmpty {
+            baseSlug = "Sable-Project"
+        } else {
+            baseSlug = cleaned.prefix(4).map { $0.capitalized }.joined(separator: "-")
+        }
+
+        var candidate = downloads.appendingPathComponent(baseSlug, isDirectory: true)
+        var suffix = 2
+        while fm.fileExists(atPath: candidate.path) {
+            candidate = downloads.appendingPathComponent("\(baseSlug)-\(suffix)", isDirectory: true)
+            suffix += 1
+        }
+        try? fm.createDirectory(at: candidate, withIntermediateDirectories: true)
+        return candidate.path
+    }
+
+    func addCodexStagedImages(urls: [URL]) {
+        let paths = VisionInspoService.collectImagePaths(from: urls)
+        addCodexStagedPaths(paths)
+    }
+
+    func addCodexStagedPaths(_ paths: [String]) {
         guard !paths.isEmpty else { return }
         var added = 0
-        for p in paths where !codexInspoImagePaths.contains(p) {
-            codexInspoImagePaths.append(p)
+        for p in paths where !codexStagedImagePaths.contains(p) {
+            codexStagedImagePaths.append(p)
             added += 1
         }
-        syncCodexInspoToActiveSession()
         if added > 0 {
-            notify("Added \(added) inspo image\(added == 1 ? "" : "s") to Studio (\(codexInspoImagePaths.count) total)")
+            notify("Attached \(added) image\(added == 1 ? "" : "s") — send to move into Project Context")
         }
     }
 
-    func pasteCodexInspoImages() {
+    func pasteCodexStagedImages() {
         let pasted = VisionInspoService.importImagesFromPasteboard()
         if pasted.isEmpty {
             notify("No image found in clipboard")
         } else {
-            addCodexInspoPaths(pasted)
+            addCodexStagedPaths(pasted)
         }
     }
 
-    func removeCodexInspoImage(_ path: String) {
-        codexInspoImagePaths.removeAll { $0 == path }
-        syncCodexInspoToActiveSession()
+    func removeCodexStagedImage(_ path: String) {
+        codexStagedImagePaths.removeAll { $0 == path }
     }
 
-    func clearCodexInspoImages() {
-        codexInspoImagePaths.removeAll()
-        syncCodexInspoToActiveSession()
+    func addCodexContextImagesDirectly(urls: [URL]) {
+        let paths = VisionInspoService.collectImagePaths(from: urls)
+        guard !paths.isEmpty else { return }
+        if activeCodexSessionId == nil || !codexSessions.contains(where: { $0.id == activeCodexSessionId }) {
+            newCodexSession()
+        }
+        guard let idx = codexSessions.firstIndex(where: { $0.id == activeCodexSessionId }) else { return }
+        var added = 0
+        for p in paths where !codexSessions[idx].inspoImagePaths.contains(p) {
+            codexSessions[idx].inspoImagePaths.append(p)
+            added += 1
+        }
+        if added > 0 {
+            persistVault()
+            notify("Added \(added) image\(added == 1 ? "" : "s") to Project Context")
+        }
+    }
+
+    func removeCodexContextImage(_ path: String) {
+        guard let idx = codexSessions.firstIndex(where: { $0.id == activeCodexSessionId }) else { return }
+        codexSessions[idx].inspoImagePaths.removeAll { $0 == path }
+        codexSessions[idx].analyzedImagePaths.removeAll { $0 == path }
+        persistVault()
     }
 
     func sendStudioInspoToImagine() {
-        guard !codexInspoImagePaths.isEmpty else { return }
-        addImageStudioInspoPaths(codexInspoImagePaths)
+        let allImgs = (activeCodexSession?.inspoImagePaths ?? []) + codexStagedImagePaths
+        guard !allImgs.isEmpty else { return }
+        addImageStudioInspoPaths(allImgs)
         withAnimation(KORATheme.springFluid) {
             activeStudio = .image
         }
-    }
-
-    private func syncCodexInspoToActiveSession() {
-        guard let idx = codexSessions.firstIndex(where: { $0.id == activeCodexSessionId }) else { return }
-        codexSessions[idx].inspoImagePaths = codexInspoImagePaths
-        codexSessions[idx].outputDirective = codexOutputDirective
-        persistVault()
     }
 
     func stopCodex() {
@@ -1836,6 +2039,8 @@ final class AppState {
         isCodexRunning = false
         activeCodexAgentName = nil
         activeCodexAgentSpecialty = nil
+        activeCodexTaskId = nil
+        activeCodexLiveAction = ""
     }
 
     // MARK: - Agent Vault Management
@@ -1945,48 +2150,70 @@ final class AppState {
 
     func sendCodexPrompt() {
         let rawPrompt = codexPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let inspoPaths = codexInspoImagePaths.filter { FileManager.default.fileExists(atPath: $0) }
-        guard (!rawPrompt.isEmpty || !inspoPaths.isEmpty), !isCodexRunning else { return }
+        let stagedPaths = codexStagedImagePaths.filter { FileManager.default.fileExists(atPath: $0) }
+        guard (!rawPrompt.isEmpty || !stagedPaths.isEmpty), !isCodexRunning else { return }
 
         let prompt = rawPrompt.isEmpty
-            ? "Use the attached inspiration image(s) to craft the output according to my instructions."
+            ? "Use the attached inspiration image(s) for this project."
             : rawPrompt
-        let outputRules = codexOutputDirective.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if activeCodexSessionId == nil || !codexSessions.contains(where: { $0.id == activeCodexSessionId }) {
             newCodexSession()
         }
         guard let idx = codexSessions.firstIndex(where: { $0.id == activeCodexSessionId }) else { return }
 
+        // 1. Move staged images immediately OUT of the chat bar → into Project Context!
+        for p in stagedPaths where !codexSessions[idx].inspoImagePaths.contains(p) {
+            codexSessions[idx].inspoImagePaths.append(p)
+        }
+        codexStagedImagePaths = []
+
+        // 2. Auto-create a dedicated project folder in ~/Downloads if this is a brand-new project without a chosen folder
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
+        if codexSessions[idx].workspacePath.isEmpty
+            || (!codexSessions[idx].hasCustomWorkspace && codexSessions[idx].workspacePath == homePath && codexSessions[idx].devPlan == nil) {
+            let autoFolder = createAutoDownloadsFolder(for: prompt)
+            codexSessions[idx].workspacePath = autoFolder
+            codexWorkspacePath = autoFolder
+            notify("Created folder in Downloads: \(URL(fileURLWithPath: autoFolder).lastPathComponent)")
+        } else {
+            codexWorkspacePath = codexSessions[idx].workspacePath
+        }
+
+        let allContextImages = codexSessions[idx].inspoImagePaths.filter { FileManager.default.fileExists(atPath: $0) }
         let mode = codexMode
-        let model = routeBestStudioModel(for: prompt, inspoPaths: inspoPaths, mode: mode)
+        let model = routeBestStudioModel(for: prompt, inspoPaths: allContextImages, mode: mode)
         codexModelName = model
 
         let sessionId = codexSessions[idx].id
-        if codexSessions[idx].events.isEmpty {
-            codexSessions[idx].title = String(prompt.prefix(40))
+        if codexSessions[idx].events.isEmpty && codexSessions[idx].title == "New Project" {
+            codexSessions[idx].title = String(prompt.prefix(44))
         }
         codexSessions[idx].modelName = model
-        codexSessions[idx].workspacePath = codexWorkspacePath
-        codexSessions[idx].inspoImagePaths = inspoPaths
-        codexSessions[idx].outputDirective = outputRules
+        codexSessions[idx].userPrompts.append(prompt)
         codexSessions[idx].updatedAt = Date()
+
+        // Immediately reflect what the user asked in the Context bullets while Lead Architect refines them
+        let quickBullet = CodexOrchestrator.compactBullet(from: prompt)
+        if !codexSessions[idx].projectBullets.contains(quickBullet) {
+            codexSessions[idx].projectBullets.append(quickBullet)
+        }
 
         appendCodexEvent(
             sessionId: sessionId,
             event: CodexEvent(
                 kind: .userPrompt,
-                title: "DIRECTIVE",
+                title: "PROJECT UPDATE",
                 body: prompt,
-                detail: outputRules,
-                imagePaths: inspoPaths
+                imagePaths: stagedPaths
             )
         )
 
-        let workspace = codexWorkspacePath
+        let workspace = codexSessions[idx].workspacePath
         let modelsSnapshot = ollamaModels
         codexPromptDraft = ""
         isCodexRunning = true
+        activeCodexLiveAction = "Getting started…"
         persistVault()
 
         if mode == .team {
@@ -1998,66 +2225,47 @@ final class AppState {
                 goal: prompt,
                 model: model,
                 workspace: workspace,
-                inspoPaths: inspoPaths,
-                outputDirective: outputRules,
+                allContextImages: allContextImages,
                 modelsSnapshot: modelsSnapshot
             )
             return
         }
 
-        // SOLO MODE: Direct single-agent Studio loop with unlimited inspo image analysis & output fidelity
-        let priorEvents = codexSessions.first(where: { $0.id == sessionId })?.events.dropLast().suffix(10) ?? []
+        // SOLO MODE: Stateful single-agent continuation with incremental inspo analysis
+        let priorEvents = codexSessions.first(where: { $0.id == sessionId })?.events.dropLast().suffix(12) ?? []
 
         codexTask = Task {
+            if !ollamaOnline || ollamaModels.isEmpty {
+                activeCodexLiveAction = "Connecting to local AI server…"
+                _ = await ensureOllamaConnected()
+            }
+            let soloModel = ollamaModels.contains(where: { $0.name == model })
+                ? model
+                : routeBestStudioModel(for: prompt, inspoPaths: allContextImages, mode: .solo)
+            let soloModelsSnapshot = ollamaModels.isEmpty ? modelsSnapshot : ollamaModels
+
             if loadedImageModel != nil || loadedVideoModel != nil {
                 await MediaEngineClient.shared.unloadAll()
                 loadedImageModel = nil
                 loadedVideoModel = nil
             }
 
-            var visualBrief = ""
-            if !inspoPaths.isEmpty {
-                activeCodexAgentName = "Visual Director"
-                activeCodexAgentSpecialty = "INSPO"
-                let inspoStart = Date()
-                let analysis = await VisionInspoService.analyzeInspoBoard(
-                    imagePaths: inspoPaths,
-                    goal: prompt,
-                    outputDirective: outputRules,
-                    ollamaModels: modelsSnapshot,
-                    preferredModel: model
-                ) { status in
-                    await MainActor.run {
-                        self.activeCodexAgentSpecialty = status
-                    }
-                }
-                visualBrief = analysis.brief
-                appendCodexEvent(
-                    sessionId: sessionId,
-                    event: CodexEvent(
-                        kind: .inspoBrief,
-                        title: "VISUAL INSPO BRIEF · \(inspoPaths.count) IMAGE\(inspoPaths.count == 1 ? "" : "S")",
-                        body: analysis.brief,
-                        detail: analysis.dominantPalette.joined(separator: " "),
-                        agentName: "Visual Director",
-                        agentSpecialty: "INSPO",
-                        durationSec: Date().timeIntervalSince(inspoStart),
-                        imagePaths: inspoPaths
-                    )
-                )
-                if analysis.usedVisionModel == nil {
-                    notify("Extracted palettes from \(inspoPaths.count) image(s) — install vision support in Library for deeper photo analysis")
-                }
-            }
+            let visualBrief = await analyzeOnlyNewInspoImages(
+                sessionId: sessionId,
+                allContextImages: allContextImages,
+                goal: prompt,
+                model: soloModel,
+                modelsSnapshot: soloModelsSnapshot
+            )
 
             var thread: [[String: Any]] = [
                 [
                     "role": "system",
                     "content": CodexRuntime.systemPrompt(
                         workspacePath: workspace,
-                        inspoImagePaths: inspoPaths,
+                        inspoImagePaths: allContextImages,
                         visualInspoBrief: visualBrief,
-                        outputDirective: outputRules
+                        outputDirective: ""
                     )
                 ]
             ]
@@ -2069,36 +2277,106 @@ final class AppState {
                 }
             }
 
-            let userContent = outputRules.isEmpty
-                ? prompt
-                : "\(prompt)\n\nSTRICT OUTPUT INSTRUCTIONS:\n\(outputRules)"
-            var userTurn: [String: Any] = ["role": "user", "content": userContent]
-            if !inspoPaths.isEmpty && VisionInspoService.isVisionCapable(modelName: model) {
-                let directImgs = inspoPaths.prefix(4).compactMap { VisionInspoService.base64ForVision(path: $0, maxDimension: 1024) }
+            var userTurn: [String: Any] = ["role": "user", "content": prompt]
+            if !allContextImages.isEmpty && VisionInspoService.isVisionCapable(modelName: soloModel) {
+                let directImgs = allContextImages.prefix(4).compactMap { VisionInspoService.base64ForVision(path: $0, maxDimension: 1024) }
                 if !directImgs.isEmpty { userTurn["images"] = directImgs }
             }
             thread.append(userTurn)
 
             activeCodexAgentName = "Sable Solo"
             activeCodexAgentSpecialty = "STUDIO"
+            activeCodexLiveAction = "Working on your request…"
             await runSingleAgentToolLoop(
                 sessionId: sessionId,
-                model: model,
+                model: soloModel,
                 workspace: workspace,
                 thread: &thread,
                 schemas: CodexRuntime.toolSchemas,
                 agentName: "Sable Solo",
                 agentSpecialty: "STUDIO",
-                inspoImagePaths: inspoPaths,
-                modelsSnapshot: modelsSnapshot,
+                taskId: nil,
+                inspoImagePaths: allContextImages,
+                modelsSnapshot: soloModelsSnapshot,
                 maxSteps: 12,
                 emitFinalAnswerEvent: true
             )
             activeCodexAgentName = nil
             activeCodexAgentSpecialty = nil
+            activeCodexTaskId = nil
+            activeCodexLiveAction = ""
             isCodexRunning = false
             persistVault()
         }
+    }
+
+    /// Analyzes ONLY newly added inspiration images (never re-analyzing already-studied images!) and caches palette & brief on the session.
+    private func analyzeOnlyNewInspoImages(
+        sessionId: UUID,
+        allContextImages: [String],
+        goal: String,
+        model: String,
+        modelsSnapshot: [OllamaModelInfo]
+    ) async -> String {
+        guard let sIdx = codexSessions.firstIndex(where: { $0.id == sessionId }) else { return "" }
+        let alreadyAnalyzed = Set(codexSessions[sIdx].analyzedImagePaths)
+        let newlyAdded = allContextImages.filter { !alreadyAnalyzed.contains($0) }
+
+        if newlyAdded.isEmpty {
+            return codexSessions[sIdx].cachedVisualBrief
+        }
+
+        activeCodexAgentName = "Visual Director"
+        activeCodexAgentSpecialty = "INSPO"
+        activeCodexLiveAction = "Studying \(newlyAdded.count) new inspo image\(newlyAdded.count == 1 ? "" : "s")…"
+
+        let inspoStart = Date()
+        let analysis = await VisionInspoService.analyzeInspoBoard(
+            imagePaths: newlyAdded,
+            goal: goal,
+            outputDirective: "",
+            ollamaModels: modelsSnapshot,
+            preferredModel: model
+        ) { status in
+            await MainActor.run {
+                self.activeCodexLiveAction = status
+            }
+        }
+
+        if let idx = codexSessions.firstIndex(where: { $0.id == sessionId }) {
+            for p in newlyAdded where !codexSessions[idx].analyzedImagePaths.contains(p) {
+                codexSessions[idx].analyzedImagePaths.append(p)
+            }
+            for hex in analysis.dominantPalette where !codexSessions[idx].dominantPalette.contains(hex) {
+                codexSessions[idx].dominantPalette.append(hex)
+                if codexSessions[idx].dominantPalette.count >= 8 { break }
+            }
+            if codexSessions[idx].cachedVisualBrief.isEmpty {
+                codexSessions[idx].cachedVisualBrief = analysis.brief
+            } else {
+                codexSessions[idx].cachedVisualBrief += "\n\nADDITIONAL INSPIRATION IMAGES:\n" + analysis.brief
+            }
+            persistVault()
+        }
+
+        appendCodexEvent(
+            sessionId: sessionId,
+            event: CodexEvent(
+                kind: .inspoBrief,
+                title: "STUDIED \(newlyAdded.count) INSPO IMAGE\(newlyAdded.count == 1 ? "" : "S")",
+                body: analysis.brief,
+                detail: analysis.dominantPalette.joined(separator: " "),
+                agentName: "Visual Director",
+                agentSpecialty: "INSPO",
+                durationSec: Date().timeIntervalSince(inspoStart),
+                imagePaths: newlyAdded
+            )
+        )
+        if analysis.usedVisionModel == nil {
+            notify("Extracted color palettes from \(newlyAdded.count) image(s)")
+        }
+
+        return codexSessions.first(where: { $0.id == sessionId })?.cachedVisualBrief ?? analysis.brief
     }
 
     private func runCodexTeamMission(
@@ -2106,173 +2384,226 @@ final class AppState {
         goal: String,
         model: String,
         workspace: String,
-        inspoPaths: [String],
-        outputDirective: String,
+        allContextImages: [String],
         modelsSnapshot: [OllamaModelInfo]
     ) {
         let vaultSnapshot = agentVault
         let pinnedSnapshot = pinnedVaultAgentIds
 
         codexTask = Task {
+            if !ollamaOnline || ollamaModels.isEmpty {
+                activeCodexLiveAction = "Connecting to local AI server…"
+                _ = await ensureOllamaConnected()
+            }
+            let liveModel = ollamaModels.contains(where: { $0.name == model })
+                ? model
+                : routeBestStudioModel(for: goal, inspoPaths: allContextImages, mode: .team)
+            let liveModelsSnapshot = ollamaModels.isEmpty ? modelsSnapshot : ollamaModels
+
             if loadedImageModel != nil || loadedVideoModel != nil {
                 await MediaEngineClient.shared.unloadAll()
                 loadedImageModel = nil
                 loadedVideoModel = nil
             }
 
-            // PHASE 0: Study ALL attached inspiration images (unlimited via clean batching!)
-            var visualBrief = ""
-            if !inspoPaths.isEmpty {
-                activeCodexAgentName = "Visual Director"
-                activeCodexAgentSpecialty = "INSPO"
-                let inspoStart = Date()
-                let analysis = await VisionInspoService.analyzeInspoBoard(
-                    imagePaths: inspoPaths,
-                    goal: goal,
-                    outputDirective: outputDirective,
-                    ollamaModels: modelsSnapshot,
-                    preferredModel: model
-                ) { status in
-                    await MainActor.run {
-                        self.activeCodexAgentSpecialty = status
-                    }
-                }
-                visualBrief = analysis.brief
-
-                if Task.isCancelled {
-                    isCodexRunning = false
-                    activeCodexAgentName = nil
-                    activeCodexAgentSpecialty = nil
-                    return
-                }
-
-                appendCodexEvent(
-                    sessionId: sessionId,
-                    event: CodexEvent(
-                        kind: .inspoBrief,
-                        title: "VISUAL INSPO BRIEF · \(inspoPaths.count) IMAGE\(inspoPaths.count == 1 ? "" : "S")",
-                        body: analysis.brief,
-                        detail: analysis.dominantPalette.joined(separator: " "),
-                        agentName: "Visual Director",
-                        agentSpecialty: "INSPO",
-                        durationSec: Date().timeIntervalSince(inspoStart),
-                        imagePaths: inspoPaths
-                    )
-                )
-                if analysis.usedVisionModel == nil {
-                    notify("Extracted palettes from \(inspoPaths.count) image(s) — install vision support in Library for deeper photo analysis")
-                }
-            }
-
-            // PHASE 1: Lead Architect designs Dev Plan + recruits/invents bespoke specialists
-            activeCodexAgentName = "Lead Architect"
-            activeCodexAgentSpecialty = "ORCHESTRATOR"
-
-            let planStart = Date()
-            let planned = await CodexOrchestrator.createDevPlan(
+            // PHASE 0: Study ONLY newly added inspiration images (skips already-studied ones!)
+            let visualBrief = await analyzeOnlyNewInspoImages(
+                sessionId: sessionId,
+                allContextImages: allContextImages,
                 goal: goal,
-                model: model,
-                workspacePath: workspace,
-                existingVault: vaultSnapshot,
-                pinnedAgentIds: pinnedSnapshot,
-                inspoImagePaths: inspoPaths,
-                visualInspoBrief: visualBrief,
-                outputDirective: outputDirective
+                model: liveModel,
+                modelsSnapshot: liveModelsSnapshot
             )
-            let planDt = Date().timeIntervalSince(planStart)
 
             if Task.isCancelled {
-                isCodexRunning = false
-                activeCodexAgentName = nil
-                activeCodexAgentSpecialty = nil
+                stopCodex()
                 return
             }
 
-            // Store all newly invented specialists permanently in the Agent Vault!
-            for invented in planned.newlyInventedAgents {
-                if !agentVault.contains(where: { $0.id == invented.id }) {
-                    agentVault.insert(invented, at: 0)
+            // PHASE 1: Decide between NEW PROJECT PLAN vs. SMART FOLLOW-UP DELTA TASKS!
+            let existingPlan = codexSessions.first(where: { $0.id == sessionId })?.devPlan
+            let isContinuation = (existingPlan != nil && !(existingPlan?.tasks.isEmpty ?? true))
+
+            var tasksToExecute: [DevPlanTask] = []
+            var activePlan: CodexDevPlan
+
+            if isContinuation, let prevPlan = existingPlan {
+                // SMART CONTINUATION — NEVER REDO ALREADY COMPLETED TASKS!
+                activeCodexAgentName = "Lead Architect"
+                activeCodexAgentSpecialty = "PLANNING UPDATE"
+                activeCodexLiveAction = "Planning next steps (keeping completed work)…"
+
+                let allBullets = codexSessions.first(where: { $0.id == sessionId })?.projectBullets ?? []
+                let followUp = await CodexOrchestrator.planFollowUpTasks(
+                    followUpGoal: goal,
+                    model: liveModel,
+                    workspacePath: workspace,
+                    existingPlan: prevPlan,
+                    existingVault: vaultSnapshot,
+                    allContextBullets: allBullets,
+                    inspoImagePaths: allContextImages,
+                    visualInspoBrief: visualBrief
+                )
+
+                if Task.isCancelled { stopCodex(); return }
+
+                for invented in followUp.newlyInventedAgents {
+                    if !agentVault.contains(where: { $0.id == invented.id }) {
+                        agentVault.insert(invented, at: 0)
+                    }
+                    appendCodexEvent(
+                        sessionId: sessionId,
+                        event: CodexEvent(
+                            kind: .agentInvented,
+                            title: "ADDED SPECIALIST TO TEAM",
+                            body: "\(invented.name) (\(invented.specialty))\n\(invented.tagline)",
+                            detail: "\(invented.preferredTools.count) tools",
+                            agentName: invented.name,
+                            agentSpecialty: invented.specialty
+                        )
+                    )
                 }
+
+                // Append ONLY the new delta tasks onto the living project plan!
+                if let sIdx = codexSessions.firstIndex(where: { $0.id == sessionId }),
+                   var updatedPlan = codexSessions[sIdx].devPlan {
+                    for aid in followUp.addedAgentIds where !updatedPlan.selectedAgentIds.contains(aid) {
+                        updatedPlan.selectedAgentIds.append(aid)
+                    }
+                    for nid in followUp.newlyInventedAgents.map(\.id) where !updatedPlan.newlyInventedAgentIds.contains(nid) {
+                        updatedPlan.newlyInventedAgentIds.append(nid)
+                    }
+                    updatedPlan.tasks.append(contentsOf: followUp.newTasks)
+                    withAnimation(KORATheme.springFluid) {
+                        codexSessions[sIdx].devPlan = updatedPlan
+                        // Replace the raw quick bullet with the crisp synthesized follow-up bullet(s)
+                        if !followUp.newContextBullets.isEmpty {
+                            let quick = CodexOrchestrator.compactBullet(from: goal)
+                            codexSessions[sIdx].projectBullets.removeAll { $0 == quick }
+                            for b in followUp.newContextBullets where !codexSessions[sIdx].projectBullets.contains(b) {
+                                codexSessions[sIdx].projectBullets.append(b)
+                            }
+                        }
+                    }
+                    activePlan = updatedPlan
+                } else {
+                    activePlan = prevPlan
+                }
+                tasksToExecute = followUp.newTasks
+                persistVault()
+            } else {
+                // BRAND NEW PROJECT — Draft full roadmap & assemble specialist team
+                activeCodexAgentName = "Lead Architect"
+                activeCodexAgentSpecialty = "PLANNING"
+                activeCodexLiveAction = "Breaking down project & assembling specialist team…"
+
+                let planStart = Date()
+                let planned = await CodexOrchestrator.createDevPlan(
+                    goal: goal,
+                    model: liveModel,
+                    workspacePath: workspace,
+                    existingVault: vaultSnapshot,
+                    pinnedAgentIds: pinnedSnapshot,
+                    inspoImagePaths: allContextImages,
+                    visualInspoBrief: visualBrief,
+                    outputDirective: ""
+                )
+                let planDt = Date().timeIntervalSince(planStart)
+
+                if Task.isCancelled { stopCodex(); return }
+
+                for invented in planned.newlyInventedAgents {
+                    if !agentVault.contains(where: { $0.id == invented.id }) {
+                        agentVault.insert(invented, at: 0)
+                    }
+                    appendCodexEvent(
+                        sessionId: sessionId,
+                        event: CodexEvent(
+                            kind: .agentInvented,
+                            title: "ASSEMBLED SPECIALIST",
+                            body: "\(invented.name) (\(invented.specialty))\n\(invented.tagline)",
+                            detail: "\(invented.preferredTools.count) tools",
+                            agentName: invented.name,
+                            agentSpecialty: invented.specialty
+                        )
+                    )
+                }
+
+                if let sIdx = codexSessions.firstIndex(where: { $0.id == sessionId }) {
+                    withAnimation(KORATheme.springFluid) {
+                        codexSessions[sIdx].devPlan = planned.plan
+                        codexSessions[sIdx].title = planned.plan.title
+                        if !planned.contextBullets.isEmpty {
+                            codexSessions[sIdx].projectBullets = planned.contextBullets
+                        }
+                    }
+                }
+                activePlan = planned.plan
+                tasksToExecute = planned.plan.tasks
+                persistVault()
+
+                let taskLines = planned.plan.tasks.map { "[\($0.id)] \($0.title) → \($0.assignedAgentName)" }.joined(separator: "\n")
                 appendCodexEvent(
                     sessionId: sessionId,
                     event: CodexEvent(
-                        kind: .agentInvented,
-                        title: "INVENTED SPECIALIST → AGENT VAULT",
-                        body: "\(invented.name) (\(invented.specialty))\n\(invented.tagline)\nSkills: \(invented.skills.joined(separator: " · "))",
-                        detail: "\(invented.preferredTools.count) tools armed",
-                        agentName: invented.name,
-                        agentSpecialty: invented.specialty
+                        kind: .planCreated,
+                        title: "PROJECT PLAN · \(planned.plan.title.uppercased())",
+                        body: "\(planned.plan.summary)\n\n\(taskLines)",
+                        detail: "\(planned.plan.selectedAgentIds.count) agents · \(planned.plan.tasks.count) tasks",
+                        agentName: "Lead Architect",
+                        agentSpecialty: "ORCHESTRATOR",
+                        durationSec: planDt
                     )
                 )
             }
 
-            // Attach live Dev Plan to session
-            if let sIdx = codexSessions.firstIndex(where: { $0.id == sessionId }) {
-                withAnimation(KORATheme.springFluid) {
-                    codexSessions[sIdx].devPlan = planned.plan
-                    codexSessions[sIdx].title = planned.plan.title
-                }
-            }
-            persistVault()
-
-            let taskLines = planned.plan.tasks.map { "[\($0.id)] \($0.title)  →  \($0.assignedAgentName)" }.joined(separator: "\n")
-            appendCodexEvent(
-                sessionId: sessionId,
-                event: CodexEvent(
-                    kind: .planCreated,
-                    title: "DEV PLAN · \(planned.plan.title.uppercased())",
-                    body: "\(planned.plan.summary)\n\n\(taskLines)",
-                    detail: "\(planned.plan.selectedAgentIds.count) agents · \(planned.plan.tasks.count) tasks",
-                    agentName: "Lead Architect",
-                    agentSpecialty: "ORCHESTRATOR",
-                    durationSec: planDt
-                )
-            )
-            if !planned.newlyInventedAgents.isEmpty {
-                notify("Invented \(planned.newlyInventedAgents.count) specialist(s) & archived to Agent Vault")
-            }
-
-            // PHASE 2: Execute each task in the Dev Plan collaboratively with shared handoffs
-            var completedHandoffs: [TeamHandoff] = []
+            // PHASE 2: Execute ONLY the queued/new tasks (preserving ALL already-completed handoffs!)
+            var completedHandoffs: [TeamHandoff] = activePlan.handoffs
+            var newHandoffsThisRun: [TeamHandoff] = []
             var participatedAgentIds = Set<UUID>()
 
-            for tIdx in planned.plan.tasks.indices {
+            for (offset, task) in tasksToExecute.enumerated() {
                 if Task.isCancelled { break }
-                let task = planned.plan.tasks[tIdx]
                 guard let specialist = agentVault.first(where: { $0.id == task.assignedAgentId }) else { continue }
                 participatedAgentIds.insert(specialist.id)
 
                 activeCodexAgentName = specialist.name
                 activeCodexAgentSpecialty = specialist.specialty
+                activeCodexTaskId = task.id
+                activeCodexLiveAction = "\(task.id): \(task.title)…"
                 updateDevPlanTask(sessionId: sessionId, taskId: task.id, status: .working, output: nil, duration: nil)
 
                 let taskStart = Date()
                 let sysPrompt = CodexOrchestrator.specialistSystemPrompt(
                     agent: specialist,
                     workspacePath: workspace,
-                    plan: planned.plan,
+                    plan: activePlan,
                     task: task,
                     priorHandoffs: completedHandoffs,
-                    inspoImagePaths: inspoPaths,
+                    inspoImagePaths: allContextImages,
                     visualInspoBrief: visualBrief,
-                    outputDirective: outputDirective
+                    outputDirective: ""
                 )
+                let continuationNote = isContinuation
+                    ? "\n\nIMPORTANT: This is a follow-up update on an ongoing project. Inspect existing files in \(workspace) and build directly on completed work—do NOT redo earlier completed steps."
+                    : ""
                 var thread: [[String: Any]] = [
                     ["role": "system", "content": sysPrompt],
-                    ["role": "user", "content": "Execute Task \(task.id): \(task.title)\n\n\(task.description)"]
+                    ["role": "user", "content": "Execute Task \(task.id): \(task.title)\n\n\(task.description)\(continuationNote)"]
                 ]
                 let schemas = CodexOrchestrator.toolSchemas(filteredBy: specialist.preferredTools)
 
                 let taskResult = await runSingleAgentToolLoop(
                     sessionId: sessionId,
-                    model: model,
+                    model: liveModel,
                     workspace: workspace,
                     thread: &thread,
                     schemas: schemas,
                     agentName: specialist.name,
                     agentSpecialty: specialist.specialty,
-                    inspoImagePaths: inspoPaths,
-                    modelsSnapshot: modelsSnapshot,
+                    taskId: task.id,
+                    inspoImagePaths: allContextImages,
+                    modelsSnapshot: liveModelsSnapshot,
                     maxSteps: 6,
                     emitFinalAnswerEvent: false
                 )
@@ -2281,8 +2612,8 @@ final class AppState {
                 let summary = taskResult.isEmpty ? "Completed \(task.title)." : taskResult
                 updateDevPlanTask(sessionId: sessionId, taskId: task.id, status: .done, output: summary, duration: taskDt)
 
-                let nextAgentName = (tIdx + 1 < planned.plan.tasks.count)
-                    ? planned.plan.tasks[tIdx + 1].assignedAgentName
+                let nextAgentName = (offset + 1 < tasksToExecute.count)
+                    ? tasksToExecute[offset + 1].assignedAgentName
                     : "Lead Architect"
                 let handoff = TeamHandoff(
                     fromAgent: specialist.name,
@@ -2291,22 +2622,24 @@ final class AppState {
                     summary: summary
                 )
                 completedHandoffs.append(handoff)
+                newHandoffsThisRun.append(handoff)
                 appendDevPlanHandoff(sessionId: sessionId, handoff: handoff)
 
                 appendCodexEvent(
                     sessionId: sessionId,
                     event: CodexEvent(
                         kind: .handoff,
-                        title: "HANDOFF [\(task.id)] · \(specialist.name.uppercased()) → \(nextAgentName.uppercased())",
+                        title: "COMPLETED \(task.id) · \(specialist.name)",
                         body: summary,
                         agentName: specialist.name,
                         agentSpecialty: specialist.specialty,
+                        taskId: task.id,
                         durationSec: taskDt
                     )
                 )
             }
 
-            // Increment missionsCompleted on all participating Vault agents
+            // Increment missionsCompleted on participating Vault agents
             for aid in participatedAgentIds {
                 if let vIdx = agentVault.firstIndex(where: { $0.id == aid }) {
                     agentVault[vIdx].missionsCompleted += 1
@@ -2314,24 +2647,25 @@ final class AppState {
             }
             persistVault()
 
-            // PHASE 3: Lead Architect Final Mission Synthesis (strictly honoring user's output instructions!)
-            if !Task.isCancelled && !completedHandoffs.isEmpty {
+            // PHASE 3: Crisp Summary of what was built / updated this round
+            if !Task.isCancelled && !newHandoffsThisRun.isEmpty {
                 activeCodexAgentName = "Lead Architect"
-                activeCodexAgentSpecialty = "SYNTHESIS"
+                activeCodexAgentSpecialty = "WRAPPING UP"
+                activeCodexTaskId = nil
+                activeCodexLiveAction = "Summarizing completed work…"
                 let synthStart = Date()
-                let handoffsText = completedHandoffs.map { "### \($0.taskId) (\($0.fromAgent))\n\($0.summary)" }.joined(separator: "\n\n")
-                let outputRuleText = outputDirective.isEmpty ? "" : "\n\nSTRICT USER OUTPUT FORMAT/STYLE INSTRUCTIONS (OBEY EXACTLY):\n\(outputDirective)"
+                let handoffsText = newHandoffsThisRun.map { "### \($0.taskId) (\($0.fromAgent))\n\($0.summary)" }.joined(separator: "\n\n")
                 let synthPayload: [String: Any] = [
-                    "model": model,
+                    "model": liveModel,
                     "stream": false,
                     "messages": [
                         [
                             "role": "system",
-                            "content": "You are Sable Studio Lead Architect. Deliver the final output in the EXACT format, tone, and structure the user requested. Cite exact files created/modified, generated images, URLs visited, or data gathered, and reflect the visual inspiration seamlessly."
+                            "content": "You are Sable Studio Lead Architect. Give the user a clean, concise, well-formatted summary of what was just built or updated, citing exact files created/modified in their project folder and any generated images."
                         ],
                         [
                             "role": "user",
-                            "content": "MISSION: \(goal)\(outputRuleText)\n\nTEAM DELIVERABLES:\n\(handoffsText)"
+                            "content": "USER REQUEST: \(goal)\nPROJECT FOLDER: \(workspace)\n\nCOMPLETED STEPS:\n\(handoffsText)"
                         ]
                     ]
                 ]
@@ -2345,10 +2679,10 @@ final class AppState {
                     sessionId: sessionId,
                     event: CodexEvent(
                         kind: .answer,
-                        title: "MISSION COMPLETE · \(planned.plan.title.uppercased())",
+                        title: isContinuation ? "UPDATE COMPLETE" : "PROJECT READY · \(activePlan.title.uppercased())",
                         body: finalSummary,
                         agentName: "Lead Architect",
-                        agentSpecialty: "SYNTHESIS",
+                        agentSpecialty: "SUMMARY",
                         durationSec: Date().timeIntervalSince(synthStart)
                     )
                 )
@@ -2356,8 +2690,50 @@ final class AppState {
 
             activeCodexAgentName = nil
             activeCodexAgentSpecialty = nil
+            activeCodexTaskId = nil
+            activeCodexLiveAction = ""
             isCodexRunning = false
             persistVault()
+        }
+    }
+
+    private func humanActionLabel(for toolName: String, arguments: [String: JSONValue]) -> String {
+        switch toolName {
+        case "write_file":
+            let f = arguments["path"]?.stringValue ?? "file"
+            return "Writing \(URL(fileURLWithPath: f).lastPathComponent)…"
+        case "edit_file":
+            let f = arguments["path"]?.stringValue ?? "file"
+            return "Updating \(URL(fileURLWithPath: f).lastPathComponent)…"
+        case "read_file":
+            let f = arguments["path"]?.stringValue ?? "file"
+            return "Reading \(URL(fileURLWithPath: f).lastPathComponent)…"
+        case "list_files":
+            return "Inspecting project folder…"
+        case "search_code":
+            return "Searching project files…"
+        case "run_terminal":
+            return "Running verification command…"
+        case "web_search":
+            let q = arguments["query"]?.stringValue ?? ""
+            return q.isEmpty ? "Searching the web…" : "Searching: \(q.prefix(38))…"
+        case "browser_open":
+            let u = arguments["url"]?.stringValue ?? ""
+            return "Opening \(u.prefix(40))…"
+        case "browser_click":
+            return "Clicking element in live browser…"
+        case "browser_type":
+            return "Typing into live browser…"
+        case "browser_scroll":
+            return "Scrolling webpage…"
+        case "browser_extract":
+            return "Extracting page data…"
+        case "inspect_inspo_image":
+            return "Studying inspiration image closely…"
+        case "generate_image":
+            return "Creating visual asset from inspo…"
+        default:
+            return "Running \(toolName.replacingOccurrences(of: "_", with: " "))…"
         }
     }
 
@@ -2370,6 +2746,7 @@ final class AppState {
         schemas: [[String: Any]],
         agentName: String,
         agentSpecialty: String,
+        taskId: String? = nil,
         inspoImagePaths: [String] = [],
         modelsSnapshot: [OllamaModelInfo] = [],
         maxSteps: Int,
@@ -2400,6 +2777,7 @@ final class AppState {
                             body: resp.thinking,
                             agentName: agentName,
                             agentSpecialty: agentSpecialty,
+                            taskId: taskId,
                             durationSec: dt
                         )
                     )
@@ -2421,6 +2799,7 @@ final class AppState {
                                 body: finalOutput,
                                 agentName: agentName,
                                 agentSpecialty: agentSpecialty,
+                                taskId: taskId,
                                 durationSec: dt
                             )
                         )
@@ -2444,6 +2823,7 @@ final class AppState {
 
                 for tc in toolCalls {
                     if Task.isCancelled { break }
+                    activeCodexLiveAction = humanActionLabel(for: tc.function.name, arguments: tc.function.arguments)
                     let t0 = Date()
                     let result = await CodexRuntime.executeTool(
                         name: tc.function.name,
@@ -2493,6 +2873,7 @@ final class AppState {
                             detail: result.eventDetail,
                             agentName: agentName,
                             agentSpecialty: agentSpecialty,
+                            taskId: taskId,
                             durationSec: toolDt,
                             screenshotPath: result.browserSnapshot?.screenshotPath,
                             cursorCoord: result.browserSnapshot.map { "(\($0.cursorX), \($0.cursorY))" },
@@ -2511,10 +2892,11 @@ final class AppState {
                     sessionId: sessionId,
                     event: CodexEvent(
                         kind: .error,
-                        title: "AGENT STEP ERROR",
+                        title: "STEP ERROR",
                         body: error.localizedDescription,
                         agentName: agentName,
-                        agentSpecialty: agentSpecialty
+                        agentSpecialty: agentSpecialty,
+                        taskId: taskId
                     )
                 )
                 break
