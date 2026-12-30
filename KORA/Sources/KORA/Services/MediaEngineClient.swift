@@ -79,13 +79,17 @@ actor MediaEngineClient {
 
     func locateEngineDirectory() -> URL? {
         let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let appSupportEngine = home.appendingPathComponent("Library/Application Support/Sable/engine", isDirectory: true)
+        syncBundledEngineScripts(to: appSupportEngine)
+
         var candidates: [URL] = []
 
         // 1. Inside bundle Info.plist custom path if configured
         if let custom = Bundle.main.object(forInfoDictionaryKey: "KORAEngineDirectory") as? String {
             candidates.append(URL(fileURLWithPath: custom))
         }
-        // 2. Sibling next to KORA.app
+        // 2. Sibling next to Sable.app
         let appDir = Bundle.main.bundleURL.deletingLastPathComponent()
         candidates.append(appDir.appendingPathComponent("engine"))
         // 3. Inside Resources/engine
@@ -97,8 +101,7 @@ actor MediaEngineClient {
         candidates.append(cwd.appendingPathComponent("engine"))
         candidates.append(cwd.deletingLastPathComponent().appendingPathComponent("engine"))
         // 5. Standard user Application Support / home install locations
-        let home = fm.homeDirectoryForCurrentUser
-        candidates.append(home.appendingPathComponent("Library/Application Support/Sable/engine"))
+        candidates.append(appSupportEngine)
         candidates.append(home.appendingPathComponent("sable/engine"))
 
         for dir in candidates {
@@ -109,6 +112,60 @@ actor MediaEngineClient {
             }
         }
         return nil
+    }
+
+    /// Keep ~/Library/Application Support/Sable/engine synced with scripts bundled inside Sable.app (preserves .venv & models).
+    private func syncBundledEngineScripts(to destDir: URL) {
+        let fm = FileManager.default
+        guard let bundledEngine = Bundle.main.resourceURL?.appendingPathComponent("engine", isDirectory: true),
+              fm.fileExists(atPath: bundledEngine.appendingPathComponent("server.py").path) else {
+            return
+        }
+        try? fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let filesToSync = ["server.py", "image_engine.py", "video_engine.py", "browser_engine.py", "pyproject.toml", "uv.lock"]
+        for name in filesToSync {
+            let src = bundledEngine.appendingPathComponent(name)
+            let dst = destDir.appendingPathComponent(name)
+            guard fm.fileExists(atPath: src.path) else { continue }
+            if let data = try? Data(contentsOf: src) {
+                try? data.write(to: dst, options: .atomic)
+            }
+        }
+    }
+
+    /// First-time DMG auto-bootstrap if a brand-new Mac has `uv` installed and no engine `.venv` yet.
+    private func bootstrapBundledEngineIfPossible() -> URL? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let destDir = home.appendingPathComponent("Library/Application Support/Sable/engine", isDirectory: true)
+        syncBundledEngineScripts(to: destDir)
+        guard fm.fileExists(atPath: destDir.appendingPathComponent("pyproject.toml").path) else { return nil }
+
+        let uvCandidates = [
+            home.appendingPathComponent(".local/bin/uv").path,
+            home.appendingPathComponent(".cargo/bin/uv").path,
+            "/opt/homebrew/bin/uv",
+            "/usr/local/bin/uv"
+        ]
+        guard let uvBin = uvCandidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            return nil
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: uvBin)
+        proc.arguments = ["sync"]
+        proc.currentDirectoryURL = destDir
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            return nil
+        }
+
+        let venvPython = destDir.appendingPathComponent(".venv/bin/python").path
+        return fm.isExecutableFile(atPath: venvPython) ? destDir : nil
     }
 
     func health() async -> EngineHealthInfo? {
@@ -123,7 +180,7 @@ actor MediaEngineClient {
 
     func ensureRunning() async -> Bool {
         if await health() != nil { return true }
-        guard let engineDir = locateEngineDirectory() else { return false }
+        guard let engineDir = locateEngineDirectory() ?? bootstrapBundledEngineIfPossible() else { return false }
 
         let pythonBin = engineDir.appendingPathComponent(".venv/bin/python")
         let serverPy = engineDir.appendingPathComponent("server.py")

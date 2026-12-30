@@ -12,11 +12,13 @@ KORA/.swiftpm/
 Sable.app/
 KORA.app/
 *.dmg
+!releases/*.dmg
 
-# Generated icon build intermediates (rebuilt by build_app.sh)
+# Generated icon & DMG build intermediates (rebuilt by build_app.sh / build_dmg.sh)
 assets/AppIcon.iconset/
 assets/AppIcon.icns
 assets/AppIconPreview.png
+assets/dmg_background.png
 
 # Python Engine Environment & Caches
 engine/.venv/

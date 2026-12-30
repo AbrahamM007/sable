@@ -35,6 +35,14 @@ if [ -f "$ROOT/assets/mermaid.min.js" ]; then
   cp "$ROOT/assets/mermaid.min.js" "$APP/Contents/Resources/mermaid.min.js"
 fi
 
+# Bundle lightweight Python media engine sources so drag-to-Applications DMG installs stay self-contained
+mkdir -p "$APP/Contents/Resources/engine"
+for f in server.py image_engine.py video_engine.py browser_engine.py pyproject.toml uv.lock; do
+  if [ -f "$ROOT/engine/$f" ]; then
+    cp "$ROOT/engine/$f" "$APP/Contents/Resources/engine/$f"
+  fi
+done
+
 cat > "$APP/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
