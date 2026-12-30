@@ -1,0 +1,27 @@
+# macOS & Finder
+.DS_Store
+*.swp
+
+# SwiftPM & Xcode Build Artifacts
+.module-cache/
+KORA/.build/
+KORA/.swiftpm/
+*.dSYM/
+
+# Compiled App Bundles
+Sable.app/
+KORA.app/
+*.dmg
+
+# Generated icon build intermediates (rebuilt by build_app.sh)
+assets/AppIcon.iconset/
+assets/AppIcon.icns
+assets/AppIconPreview.png
+
+# Python Engine Environment & Caches
+engine/.venv/
+engine/__pycache__/
+engine/**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/

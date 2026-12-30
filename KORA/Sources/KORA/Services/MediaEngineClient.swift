@@ -1,0 +1,514 @@
+import Foundation
+
+struct MediaProgressEvent: Sendable {
+    var phase: String
+    var progress: Double
+    var step: Int?
+    var totalSteps: Int?
+    var message: String
+    var imageResult: GeneratedImageResult?
+    var videoResult: GeneratedVideoResult?
+}
+
+struct GeneratedImageResult: Codable, Sendable {
+    let path: String
+    let width: Int
+    let height: Int
+    let seed: Int
+    let steps: Int
+    let modelId: String
+    let durationSec: Double
+
+    enum CodingKeys: String, CodingKey {
+        case path, width, height, seed, steps
+        case modelId = "model_id"
+        case durationSec = "duration_sec"
+    }
+}
+
+struct GeneratedVideoResult: Codable, Sendable {
+    let path: String
+    let thumbnailPath: String
+    let width: Int
+    let height: Int
+    let numFrames: Int
+    let fps: Int
+    let seed: Int
+    let steps: Int
+    let modelId: String
+    let durationSec: Double
+
+    enum CodingKeys: String, CodingKey {
+        case path, width, height, fps, seed, steps
+        case thumbnailPath = "thumbnail_path"
+        case numFrames = "num_frames"
+        case modelId = "model_id"
+        case durationSec = "duration_sec"
+    }
+}
+
+struct EngineHealthInfo: Codable, Sendable {
+    let status: String
+    let mlxAvailable: Bool
+    let mpsAvailable: Bool
+    let loadedImageModel: String?
+    let loadedVideoModel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case mlxAvailable = "mlx_available"
+        case mpsAvailable = "mps_available"
+        case loadedImageModel = "loaded_image_model"
+        case loadedVideoModel = "loaded_video_model"
+    }
+}
+
+actor MediaEngineClient {
+    static let shared = MediaEngineClient()
+
+    private let baseURL = URL(string: "http://127.0.0.1:8742")!
+    private let session: URLSession
+    private var serverProcess: Process?
+
+    private init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 7200
+        cfg.timeoutIntervalForResource = 86400 * 7
+        self.session = URLSession(configuration: cfg)
+    }
+
+    func locateEngineDirectory() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+
+        // 1. Inside bundle Info.plist custom path if configured
+        if let custom = Bundle.main.object(forInfoDictionaryKey: "KORAEngineDirectory") as? String {
+            candidates.append(URL(fileURLWithPath: custom))
+        }
+        // 2. Sibling next to KORA.app
+        let appDir = Bundle.main.bundleURL.deletingLastPathComponent()
+        candidates.append(appDir.appendingPathComponent("engine"))
+        // 3. Inside Resources/engine
+        if let res = Bundle.main.resourceURL {
+            candidates.append(res.appendingPathComponent("engine"))
+        }
+        // 4. Current working directory / parent
+        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+        candidates.append(cwd.appendingPathComponent("engine"))
+        candidates.append(cwd.deletingLastPathComponent().appendingPathComponent("engine"))
+        // 5. Standard user Application Support / home install locations
+        let home = fm.homeDirectoryForCurrentUser
+        candidates.append(home.appendingPathComponent("Library/Application Support/Sable/engine"))
+        candidates.append(home.appendingPathComponent("sable/engine"))
+
+        for dir in candidates {
+            let serverFile = dir.appendingPathComponent("server.py").path
+            let venvPython = dir.appendingPathComponent(".venv/bin/python").path
+            if fm.fileExists(atPath: serverFile) && fm.isExecutableFile(atPath: venvPython) {
+                return dir
+            }
+        }
+        return nil
+    }
+
+    func health() async -> EngineHealthInfo? {
+        var req = URLRequest(url: baseURL.appendingPathComponent("health"))
+        req.timeoutInterval = 2.0
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            return nil
+        }
+        return try? JSONDecoder().decode(EngineHealthInfo.self, from: data)
+    }
+
+    func ensureRunning() async -> Bool {
+        if await health() != nil { return true }
+        guard let engineDir = locateEngineDirectory() else { return false }
+
+        let pythonBin = engineDir.appendingPathComponent(".venv/bin/python")
+        let serverPy = engineDir.appendingPathComponent("server.py")
+
+        let proc = Process()
+        proc.executableURL = pythonBin
+        proc.arguments = [serverPy.path]
+        proc.currentDirectoryURL = engineDir
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
+        env["KORA_ENGINE_PORT"] = "8742"
+        proc.environment = env
+
+        let logURL = KORAVault.shared.rootURL.appendingPathComponent("media_engine.log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        if let fh = try? FileHandle(forWritingTo: logURL) {
+            proc.standardOutput = fh
+            proc.standardError = fh
+        }
+
+        do {
+            try proc.run()
+            self.serverProcess = proc
+        } catch {
+            return false
+        }
+
+        for _ in 0..<30 {
+            try? await Task.sleep(for: .milliseconds(300))
+            if await health() != nil { return true }
+        }
+        return false
+    }
+
+    func shutdown() {
+        if let proc = serverProcess, proc.isRunning {
+            proc.terminate()
+        }
+        serverProcess = nil
+    }
+
+    func listModels() async -> (images: [MediaModelInfo], videos: [MediaModelInfo]) {
+        let url = baseURL.appendingPathComponent("models")
+        guard let (data, _) = try? await session.data(from: url) else {
+            return ([], [])
+        }
+        struct Resp: Decodable {
+            let images: [MediaModelInfo]
+            let videos: [MediaModelInfo]
+        }
+        guard let decoded = try? JSONDecoder().decode(Resp.self, from: data) else {
+            return ([], [])
+        }
+        return (decoded.images, decoded.videos)
+    }
+
+    func unloadAll() async {
+        var req = URLRequest(url: baseURL.appendingPathComponent("unload"))
+        req.httpMethod = "POST"
+        _ = try? await session.data(for: req)
+    }
+
+    func generateImage(
+        modelId: String,
+        prompt: String,
+        width: Int,
+        height: Int,
+        steps: Int,
+        guidance: Double,
+        seed: Int?,
+        imagePath: String?,
+        imageStrength: Double,
+        onEvent: @escaping @Sendable (MediaProgressEvent) async -> Void
+    ) async throws -> GeneratedImageResult {
+        var payload: [String: Any] = [
+            "model_id": modelId,
+            "prompt": prompt,
+            "width": width,
+            "height": height,
+            "steps": steps,
+            "guidance": guidance,
+            "image_strength": imageStrength
+        ]
+        if let seed { payload["seed"] = seed }
+        if let imagePath, !imagePath.isEmpty { payload["image_path"] = imagePath }
+
+        let finalEvent = try await streamSSE(path: "generate/image", payload: payload, onEvent: onEvent)
+        guard let result = finalEvent.imageResult else {
+            throw NSError(domain: "MediaEngine", code: 2, userInfo: [NSLocalizedDescriptionKey: finalEvent.message])
+        }
+        return result
+    }
+
+    func generateVideo(
+        modelId: String,
+        prompt: String,
+        negativePrompt: String,
+        width: Int,
+        height: Int,
+        numFrames: Int,
+        steps: Int,
+        guidance: Double,
+        seed: Int?,
+        imagePath: String?,
+        onEvent: @escaping @Sendable (MediaProgressEvent) async -> Void
+    ) async throws -> GeneratedVideoResult {
+        var payload: [String: Any] = [
+            "model_id": modelId,
+            "prompt": prompt,
+            "negative_prompt": negativePrompt,
+            "width": width,
+            "height": height,
+            "num_frames": numFrames,
+            "steps": steps,
+            "guidance": guidance
+        ]
+        if let seed { payload["seed"] = seed }
+        if let imagePath, !imagePath.isEmpty { payload["image_path"] = imagePath }
+
+        let finalEvent = try await streamSSE(path: "generate/video", payload: payload, onEvent: onEvent)
+        guard let result = finalEvent.videoResult else {
+            throw NSError(domain: "MediaEngine", code: 3, userInfo: [NSLocalizedDescriptionKey: finalEvent.message])
+        }
+        return result
+    }
+
+    func probeVideo(path: String) async throws -> VideoProbeInfo {
+        var req = URLRequest(url: baseURL.appendingPathComponent("video/probe"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["video_path": path])
+
+        let (data, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            let err = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "MediaEngine", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: err])
+        }
+        return try JSONDecoder().decode(VideoProbeInfo.self, from: data)
+    }
+
+    func cancelOutpaint() async {
+        var req = URLRequest(url: baseURL.appendingPathComponent("outpaint/cancel"))
+        req.httpMethod = "POST"
+        _ = try? await session.data(for: req)
+    }
+
+    func outpaintVideo(
+        sourceVideoPath: String,
+        prompt: String,
+        negativePrompt: String,
+        expandLeft: Double,
+        expandRight: Double,
+        expandTop: Double,
+        expandBottom: Double,
+        fullVideo: Bool,
+        maxSeconds: Double?,
+        targetFPS: Double,
+        chunkFrames: Int,
+        maxLongEdge: Int,
+        steps: Int,
+        guidance: Double,
+        featherPx: Int,
+        preserveOriginal: Bool,
+        preserveAudio: Bool,
+        seed: Int?,
+        onEvent: @escaping @Sendable (MediaProgressEvent) async -> Void
+    ) async throws -> GeneratedVideoResult {
+        var payload: [String: Any] = [
+            "source_video_path": sourceVideoPath,
+            "prompt": prompt,
+            "negative_prompt": negativePrompt,
+            "expand_left": expandLeft,
+            "expand_right": expandRight,
+            "expand_top": expandTop,
+            "expand_bottom": expandBottom,
+            "full_video": fullVideo,
+            "target_fps": targetFPS,
+            "chunk_frames": chunkFrames,
+            "max_long_edge": maxLongEdge,
+            "steps": steps,
+            "guidance": guidance,
+            "feather_px": featherPx,
+            "preserve_original": preserveOriginal,
+            "preserve_audio": preserveAudio
+        ]
+        if let maxSeconds { payload["max_seconds"] = maxSeconds }
+        if let seed { payload["seed"] = seed }
+
+        let finalEvent = try await streamSSE(path: "outpaint/video", payload: payload, onEvent: onEvent)
+        guard let result = finalEvent.videoResult else {
+            throw NSError(domain: "MediaEngine", code: 4, userInfo: [NSLocalizedDescriptionKey: finalEvent.message])
+        }
+        return result
+    }
+
+    // MARK: - Codex Web Search & Live Browser Automation
+    func webSearch(query: String, maxResults: Int = 8) async throws -> [WebSearchResultItem] {
+        struct Resp: Decodable { let results: [WebSearchResultItem] }
+        let data = try await postJSON(path: "web/search", payload: ["query": query, "max_results": maxResults])
+        return try JSONDecoder().decode(Resp.self, from: data).results
+    }
+
+    func browserState() async throws -> BrowserSnapshot {
+        let (data, _) = try await session.data(from: baseURL.appendingPathComponent("browser/state"))
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserSetHeaded(_ headed: Bool) async throws -> BrowserSnapshot {
+        let data = try await postJSON(path: "browser/mode", payload: ["headed": headed])
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserOpen(url: String) async throws -> BrowserSnapshot {
+        let data = try await postJSON(path: "browser/open", payload: ["url": url])
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserBack() async throws -> BrowserSnapshot {
+        let data = try await postJSON(path: "browser/back", payload: [:])
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserReload() async throws -> BrowserSnapshot {
+        let data = try await postJSON(path: "browser/reload", payload: [:])
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserMoveCursor(
+        elementId: Int? = nil,
+        text: String? = nil,
+        selector: String? = nil,
+        x: Int? = nil,
+        y: Int? = nil
+    ) async throws -> BrowserSnapshot {
+        var body: [String: Any] = [:]
+        if let elementId { body["element_id"] = elementId }
+        if let text, !text.isEmpty { body["text"] = text }
+        if let selector, !selector.isEmpty { body["selector"] = selector }
+        if let x { body["x"] = x }
+        if let y { body["y"] = y }
+        let data = try await postJSON(path: "browser/move", payload: body)
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserClick(
+        elementId: Int? = nil,
+        text: String? = nil,
+        selector: String? = nil,
+        x: Int? = nil,
+        y: Int? = nil
+    ) async throws -> BrowserSnapshot {
+        var body: [String: Any] = [:]
+        if let elementId { body["element_id"] = elementId }
+        if let text, !text.isEmpty { body["text"] = text }
+        if let selector, !selector.isEmpty { body["selector"] = selector }
+        if let x { body["x"] = x }
+        if let y { body["y"] = y }
+        let data = try await postJSON(path: "browser/click", payload: body)
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserType(
+        content: String,
+        elementId: Int? = nil,
+        text: String? = nil,
+        selector: String? = nil,
+        x: Int? = nil,
+        y: Int? = nil,
+        pressEnter: Bool = true
+    ) async throws -> BrowserSnapshot {
+        var body: [String: Any] = [
+            "content": content,
+            "press_enter": pressEnter,
+            "clear_first": true
+        ]
+        if let elementId { body["element_id"] = elementId }
+        if let text, !text.isEmpty { body["text"] = text }
+        if let selector, !selector.isEmpty { body["selector"] = selector }
+        if let x { body["x"] = x }
+        if let y { body["y"] = y }
+        let data = try await postJSON(path: "browser/type", payload: body)
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserScroll(deltaY: Int) async throws -> BrowserSnapshot {
+        let data = try await postJSON(path: "browser/scroll", payload: ["delta_y": deltaY])
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    func browserExtract(mode: String = "summary", selector: String = "") async throws -> BrowserSnapshot {
+        let data = try await postJSON(path: "browser/extract", payload: ["mode": mode, "selector": selector])
+        return try JSONDecoder().decode(BrowserSnapshot.self, from: data)
+    }
+
+    private func postJSON(path: String, payload: [String: Any]) async throws -> Data {
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let (data, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            let err = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "MediaEngine", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: err])
+        }
+        return data
+    }
+
+    func downloadModel(
+        modelId: String,
+        kind: String,
+        onEvent: @escaping @Sendable (MediaProgressEvent) async -> Void
+    ) async throws {
+        _ = try await streamSSE(
+            path: "models/download",
+            payload: ["model_id": modelId, "kind": kind],
+            onEvent: onEvent
+        )
+    }
+
+    private func streamSSE(
+        path: String,
+        payload: [String: Any],
+        onEvent: @escaping @Sendable (MediaProgressEvent) async -> Void
+    ) async throws -> MediaProgressEvent {
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (bytes, response) = try await session.bytes(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            throw NSError(domain: "MediaEngine", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Engine returned HTTP \(http.statusCode)"])
+        }
+
+        struct RawEvent: Decodable {
+            let phase: String?
+            let progress: Double?
+            let step: Int?
+            let total_steps: Int?
+            let message: String?
+            let result: DataOrResult?
+
+            enum DataOrResult: Decodable {
+                case image(GeneratedImageResult)
+                case video(GeneratedVideoResult)
+
+                init(from decoder: Decoder) throws {
+                    if let vid = try? GeneratedVideoResult(from: decoder) {
+                        self = .video(vid)
+                    } else {
+                        let img = try GeneratedImageResult(from: decoder)
+                        self = .image(img)
+                    }
+                }
+            }
+        }
+
+        var lastEvent = MediaProgressEvent(phase: "error", progress: 0, message: "No response from media engine.")
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data: ") else { continue }
+            let jsonStr = String(line.dropFirst(6))
+            guard let data = jsonStr.data(using: .utf8),
+                  let raw = try? JSONDecoder().decode(RawEvent.self, from: data) else { continue }
+
+            var imgRes: GeneratedImageResult?
+            var vidRes: GeneratedVideoResult?
+            if case .image(let r) = raw.result { imgRes = r }
+            if case .video(let r) = raw.result { vidRes = r }
+
+            let ev = MediaProgressEvent(
+                phase: raw.phase ?? "working",
+                progress: raw.progress ?? 0,
+                step: raw.step,
+                totalSteps: raw.total_steps,
+                message: raw.message ?? "",
+                imageResult: imgRes,
+                videoResult: vidRes
+            )
+            lastEvent = ev
+            await onEvent(ev)
+            if ev.phase == "error" {
+                throw NSError(domain: "MediaEngine", code: 500, userInfo: [NSLocalizedDescriptionKey: ev.message])
+            }
+        }
+        return lastEvent
+    }
+}
