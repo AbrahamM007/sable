@@ -262,8 +262,9 @@ actor OllamaClient {
     }
 
     func runningModels() async -> [String] {
-        let url = baseURL.appendingPathComponent("api/ps")
-        guard let (data, _) = try? await session.data(from: url) else { return [] }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/ps"))
+        req.timeoutInterval = 2.5
+        guard let (data, _) = try? await session.data(for: req) else { return [] }
         struct Resp: Decodable {
             struct M: Decodable { let name: String }
             let models: [M]?
@@ -271,12 +272,13 @@ actor OllamaClient {
         return ((try? JSONDecoder().decode(Resp.self, from: data))?.models ?? []).map(\.name)
     }
 
-    /// Smart 24 GB Unified Memory Handoff: immediately release all loaded LLM weights from GPU/RAM
+    /// Smart Unified Memory Handoff: quickly release all loaded LLM weights from GPU/RAM (never hangs if Ollama is asleep)
     func unloadAllModels() async {
         let loaded = await runningModels()
         for model in loaded {
             var req = URLRequest(url: baseURL.appendingPathComponent("api/generate"))
             req.httpMethod = "POST"
+            req.timeoutInterval = 3.0
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             let body: [String: Any] = ["model": model, "keep_alive": 0]
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)

@@ -53,13 +53,18 @@ struct EngineHealthInfo: Codable, Sendable {
     let mpsAvailable: Bool
     let loadedImageModel: String?
     let loadedVideoModel: String?
+    let busy: Bool?
+    let busyTask: String?
+    let memoryPercent: Double?
 
     enum CodingKeys: String, CodingKey {
-        case status
+        case status, busy
         case mlxAvailable = "mlx_available"
         case mpsAvailable = "mps_available"
         case loadedImageModel = "loaded_image_model"
         case loadedVideoModel = "loaded_video_model"
+        case busyTask = "busy_task"
+        case memoryPercent = "memory_percent"
     }
 }
 
@@ -68,6 +73,7 @@ actor MediaEngineClient {
 
     private let baseURL = URL(string: "http://127.0.0.1:8742")!
     private let session: URLSession
+    private let controlSession: URLSession
     private var serverProcess: Process?
 
     private init() {
@@ -75,6 +81,11 @@ actor MediaEngineClient {
         cfg.timeoutIntervalForRequest = 7200
         cfg.timeoutIntervalForResource = 86400 * 7
         self.session = URLSession(configuration: cfg)
+
+        let ctrlCfg = URLSessionConfiguration.ephemeral
+        ctrlCfg.timeoutIntervalForRequest = 5
+        ctrlCfg.timeoutIntervalForResource = 12
+        self.controlSession = URLSession(configuration: ctrlCfg)
     }
 
     func locateEngineDirectory() -> URL? {
@@ -240,7 +251,7 @@ actor MediaEngineClient {
     func health() async -> EngineHealthInfo? {
         var req = URLRequest(url: baseURL.appendingPathComponent("health"))
         req.timeoutInterval = 2.0
-        guard let (data, resp) = try? await session.data(for: req),
+        guard let (data, resp) = try? await controlSession.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200 else {
             return nil
         }
@@ -293,8 +304,9 @@ actor MediaEngineClient {
     }
 
     func listModels() async -> (images: [MediaModelInfo], videos: [MediaModelInfo]) {
-        let url = baseURL.appendingPathComponent("models")
-        guard let (data, _) = try? await session.data(from: url) else {
+        var req = URLRequest(url: baseURL.appendingPathComponent("models"))
+        req.timeoutInterval = 8.0
+        guard let (data, _) = try? await controlSession.data(for: req) else {
             return ([], [])
         }
         struct Resp: Decodable {
@@ -310,7 +322,15 @@ actor MediaEngineClient {
     func unloadAll() async {
         var req = URLRequest(url: baseURL.appendingPathComponent("unload"))
         req.httpMethod = "POST"
-        _ = try? await session.data(for: req)
+        req.timeoutInterval = 8.0
+        _ = try? await controlSession.data(for: req)
+    }
+
+    func cancelImage() async {
+        var req = URLRequest(url: baseURL.appendingPathComponent("image/cancel"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3.0
+        _ = try? await controlSession.data(for: req)
     }
 
     func generateImage(
@@ -403,7 +423,8 @@ actor MediaEngineClient {
     func cancelOutpaint() async {
         var req = URLRequest(url: baseURL.appendingPathComponent("outpaint/cancel"))
         req.httpMethod = "POST"
-        _ = try? await session.data(for: req)
+        req.timeoutInterval = 3.0
+        _ = try? await controlSession.data(for: req)
     }
 
     func outpaintVideo(
@@ -587,6 +608,8 @@ actor MediaEngineClient {
         var req = URLRequest(url: baseURL.appendingPathComponent(path))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (bytes, response) = try await session.bytes(for: req)
@@ -619,6 +642,7 @@ actor MediaEngineClient {
 
         var lastEvent = MediaProgressEvent(phase: "error", progress: 0, message: "No response from media engine.")
         for try await line in bytes.lines {
+            try Task.checkCancellation()
             guard line.hasPrefix("data: ") else { continue }
             let jsonStr = String(line.dropFirst(6))
             guard let data = jsonStr.data(using: .utf8),

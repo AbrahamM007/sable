@@ -92,9 +92,18 @@ struct ImageStudioView: View {
             }
         }
         .onChange(of: state.selectedImageId) { _, newId in
+            guard !state.isGeneratingImage else { return }
             revealedImageId = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
                 revealedImageId = newId
+            }
+        }
+        .onChange(of: state.isGeneratingImage) { wasGenerating, isNowGenerating in
+            if wasGenerating && !isNowGenerating, let currentId = state.selectedImage?.id {
+                revealedImageId = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    revealedImageId = currentId
+                }
             }
         }
         .onAppear {
@@ -123,10 +132,11 @@ struct ImageStudioView: View {
                                     .foregroundStyle(KORATheme.espresso)
                                     .lineLimit(1)
                                 HStack(spacing: 5) {
-                                    Circle().fill(KORATheme.statusEmerald).frame(width: 6, height: 6)
-                                    Text("Private · On-device")
+                                    Circle().fill(thermalIndicatorColor).frame(width: 6, height: 6)
+                                    Text(headerStatusLabel)
                                         .font(.system(size: 11))
-                                        .foregroundStyle(KORATheme.walnutDeep.opacity(0.82))
+                                        .foregroundStyle(KORATheme.walnutDeep.opacity(0.86))
+                                        .lineLimit(1)
                                 }
                             }
                             Spacer()
@@ -487,31 +497,75 @@ struct ImageStudioView: View {
             // Anchored Bottom Action Dock
             VStack(spacing: 0) {
                 Divider().overlay(KORATheme.hairline)
-                let canCreate = !state.isGeneratingImage && !state.imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Button {
-                    state.generateImage()
-                } label: {
+                if state.isGeneratingImage {
                     HStack(spacing: 8) {
-                        if state.isGeneratingImage {
-                            TelemetryLED(color: KORATheme.oakLight, pulsing: true, size: 5)
-                            Text("Creating image…")
-                        } else {
+                        HStack(spacing: 8) {
+                            TelemetryLED(color: state.imageCooldownSeconds > 0 ? KORATheme.thermalAmber : KORATheme.oakLight, pulsing: true, size: 5)
+                            Text(state.imageCooldownSeconds > 0 ? "Cooling GPU (\(state.imageCooldownSeconds)s)…" : "Creating image…")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Color(red: 0.99, green: 0.98, blue: 0.96))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .padding(.horizontal, 14)
+                        .background(Capsule().fill(KORATheme.espresso.opacity(0.88)))
+
+                        Button {
+                            state.cancelImageGeneration()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(KORATheme.alertCrimson)
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(KORATheme.tileClay.opacity(0.75)))
+                                .overlay(Circle().strokeBorder(KORATheme.alertCrimson.opacity(0.28), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Stop image generation")
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                } else {
+                    let canCreate = !state.imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button {
+                        state.generateImage()
+                    } label: {
+                        HStack(spacing: 8) {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 12.5, weight: .semibold))
                             Text("Create image")
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 2)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 2)
+                    .buttonStyle(MonolithButtonStyle(prominent: true, compact: false))
+                    .disabled(!canCreate)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
                 }
-                .buttonStyle(MonolithButtonStyle(prominent: true, compact: false))
-                .disabled(!canCreate)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
             }
             .background(KORATheme.graphite)
         }
         .frame(width: 344)
+    }
+
+    private var thermalIndicatorColor: Color {
+        switch state.telemetry.thermalState {
+        case "CRITICAL": return KORATheme.alertCrimson
+        case "ELEVATED": return KORATheme.thermalAmber
+        case "WARM":     return KORATheme.oakDeep
+        default:         return KORATheme.statusEmerald
+        }
+    }
+
+    private var headerStatusLabel: String {
+        switch state.telemetry.thermalState {
+        case "CRITICAL": return "Mac very hot · cooling between renders"
+        case "ELEVATED": return "Mac running hot · pacing GPU"
+        case "WARM":     return "Private · Mac warming up"
+        default:         return "Private · On-device"
+        }
     }
 
     // MARK: - Gallery Stage
@@ -538,13 +592,35 @@ struct ImageStudioView: View {
                             .foregroundStyle(KORATheme.inkPrimary)
                     }
 
-                    VStack(spacing: 6) {
+                    VStack(spacing: 8) {
                         Text(state.imagePhaseText.isEmpty ? "Developing your image…" : state.imagePhaseText)
                             .font(KORATheme.serif(18, weight: .regular))
                             .foregroundStyle(KORATheme.inkPrimary)
-                        Text("Running privately on Apple Silicon")
+                            .multilineTextAlignment(.center)
+
+                        Text(state.imageDetailStatus.isEmpty ? "Running privately on Apple Silicon" : state.imageDetailStatus)
                             .font(.system(size: 12))
-                            .foregroundStyle(KORATheme.inkMuted)
+                            .foregroundStyle(
+                                (state.telemetry.thermalState == "ELEVATED" || state.telemetry.thermalState == "CRITICAL")
+                                    ? KORATheme.thermalAmber
+                                    : KORATheme.inkMuted
+                            )
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 400)
+
+                        HStack(spacing: 10) {
+                            if state.imageCooldownSeconds > 0 {
+                                Button("Render now") {
+                                    state.skipImageCooldown()
+                                }
+                                .buttonStyle(MonolithButtonStyle(prominent: true, compact: true))
+                            }
+                            Button("Cancel") {
+                                state.cancelImageGeneration()
+                            }
+                            .buttonStyle(MonolithButtonStyle(prominent: false, compact: true))
+                        }
+                        .padding(.top, 6)
                     }
                 }
             } else if let item = state.selectedImage, let nsImg = NSImage(contentsOfFile: item.filePath) {

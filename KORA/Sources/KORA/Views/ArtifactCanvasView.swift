@@ -189,14 +189,10 @@ struct ArtifactCanvasView: View {
             if showSourceMode {
                 sourceScrollView(artifact.content)
             } else {
-                let raw = artifact.content
-                let themed: String = raw.lowercased().contains("<html") ? raw : """
-                <!doctype html><html><head><meta charset="utf-8"><style>
-                *{box-sizing:border-box;}
-                html,body{margin:0;padding:22px;background:#FAF8F4;color:#231F1B;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;-webkit-font-smoothing:antialiased;}
-                </style></head><body>\(raw)</body></html>
-                """
-                SandboxedArtifactWebView(html: themed)
+                SandboxedArtifactWebView(
+                    html: SableWebThemes.wrapHTML(artifact.content, includeResizeBridge: false),
+                    injectMermaid: artifact.content.lowercased().contains("mermaid")
+                )
             }
 
         case .svg:

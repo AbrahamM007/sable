@@ -70,8 +70,13 @@ final class AppState {
     var isGeneratingImage: Bool = false
     var imageProgress: Double = 0
     var imagePhaseText: String = ""
+    var imageDetailStatus: String = ""
+    var imageCooldownSeconds: Int = 0
+    var lastImageFinishedAt: Date? = nil
     var generatedImages: [GeneratedImageItem] = []
     var selectedImageId: UUID? = nil
+    private var imageTask: Task<Void, Never>? = nil
+    private var skipCooldownRequested: Bool = false
 
     // MARK: - Video Lab State
     var videoLabMode: VideoLabMode = .synthesize
@@ -1180,7 +1185,7 @@ final class AppState {
     1. **Editorial Clarity**: Use crisp headings (`##`, `###`), **bold** key phrases, numbered steps, and decorated callout boxes (`> [!IMPORTANT]`, `> [!TIP]`, `> [!NOTE]`, `> [!WARNING]`) for takeaways.
     2. **Tables**: Whenever comparing items, plans, choices, pros/cons, schedules, or numbers, automatically emit a clean Markdown table.
     3. **Diagrams (` ```mermaid `)**: Whenever explaining a process, timeline, architecture, or relationship, automatically include a clean ` ```mermaid ` diagram (quote labels containing parentheses or brackets).
-    4. **Custom Coded Displays (` ```sable-ui Title Here `)**: Whenever an answer would shine as an interactive visualization, calculator, chart, timeline, visual card layout, simulator, or dashboard—**autonomously choose to code it** inside a self-contained ` ```sable-ui Short Title ` fenced block using warm light-mode Wood-on-White-Concrete HTML/CSS/JS (background `#FAF8F4`, concrete surface `#F1EDE6`, borders `rgba(35,31,27,0.10)`, espresso ink `#231F1B`, honeyed oak accent `#9E734B`, eucalyptus sage `#557C64`). Do NOT explain the HTML code; Sable renders it live automatically!
+    4. **Custom Coded Displays (` ```sable-ui Title Here `)**: Whenever an answer would shine as an interactive visualization, calculator, chart, timeline, visual card layout, simulator, or dashboard—**autonomously choose to code it** inside a self-contained ` ```sable-ui Short Title ` fenced block using warm light-mode Wood-on-White-Concrete HTML/CSS/JS (background `#FAF8F4`, concrete surface `#F1EDE6`, borders `rgba(35,31,27,0.10)`, espresso ink `#231F1B`, honeyed oak accent `#9E734B`, eucalyptus sage `#557C64`). Keep all CSS, SVG, and JavaScript 100% inline and self-contained — NEVER import external CDN scripts or stylesheets so displays work offline on every Mac. Do NOT explain the HTML code; Sable renders it live automatically!
     5. **Open Local Files**: To open an existing local file in Sable's native PDF/Image/Document Viewer, emit a line `[[OPEN_FILE:/absolute/path/to/file]]`.
     For simple quick questions, stay concise and warm with bold highlights; bring out diagrams or custom displays whenever the topic genuinely benefits from them.
     """
@@ -1321,15 +1326,54 @@ final class AppState {
         referenceImagePaths.removeAll()
     }
 
+    func skipImageCooldown() {
+        skipCooldownRequested = true
+        imageCooldownSeconds = 0
+    }
+
+    func cancelImageGeneration() {
+        skipCooldownRequested = false
+        imageCooldownSeconds = 0
+        imageTask?.cancel()
+        imageTask = nil
+        isGeneratingImage = false
+        imageProgress = 0
+        imagePhaseText = "Cancelled"
+        imageDetailStatus = ""
+        Task {
+            await MediaEngineClient.shared.cancelImage()
+        }
+        notify("Stopped image generation")
+    }
+
     func generateImage() {
         let prompt = imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !isGeneratingImage else { return }
 
+        telemetry = SystemTelemetry.snapshot()
         isGeneratingImage = true
+        skipCooldownRequested = false
+        imageCooldownSeconds = 0
         imageProgress = 0.03
         imagePhaseText = referenceImagePaths.isEmpty
-            ? "Preparing 24 GB Unified Memory handoff…"
+            ? "Preparing Apple Silicon image studio…"
             : "Preparing \(referenceImagePaths.count) inspo image(s)…"
+
+        let memRatio = telemetry.totalMemoryGB > 0 ? (telemetry.usedMemoryGB / telemetry.totalMemoryGB) : 0
+        switch telemetry.thermalState {
+        case "CRITICAL":
+            imageDetailStatus = "Your Mac is very hot — taking a brief thermal breather so the GPU stays responsive"
+        case "ELEVATED":
+            imageDetailStatus = "Your Mac is running hot from consecutive renders — pacing GPU heat cleanly"
+        case "WARM":
+            imageDetailStatus = memRatio > 0.82
+                ? "Mac is warm · clearing unified memory before rendering"
+                : "Running privately on Apple Silicon (Mac is warm)"
+        default:
+            imageDetailStatus = memRatio > 0.82
+                ? "Clearing unified memory (\(Int(memRatio * 100))% used) for clean back-to-back rendering"
+                : "Running privately on Apple Silicon"
+        }
 
         let seedVal = Int(imageSeedText.trimmingCharacters(in: .whitespaces))
         let refPaths = referenceImagePaths.filter { FileManager.default.fileExists(atPath: $0) }
@@ -1344,8 +1388,36 @@ final class AppState {
         let useVisionInspo = imageUseVisionInspo
         let refStrength = referenceImageStrength
         let modelsSnapshot = ollamaModels
+        let justRenderedRecently = lastImageFinishedAt.map { Date().timeIntervalSince($0) < 35 } ?? false
 
-        Task {
+        imageTask?.cancel()
+        imageTask = Task {
+            defer {
+                self.isGeneratingImage = false
+                self.imageCooldownSeconds = 0
+                self.skipCooldownRequested = false
+                self.imageTask = nil
+            }
+
+            // Brief transparent thermal cooldown ONLY when back-to-back renders push the Mac into hot thermal states
+            let snap = SystemTelemetry.snapshot()
+            self.telemetry = snap
+            if justRenderedRecently && (snap.thermalState == "ELEVATED" || snap.thermalState == "CRITICAL") {
+                let waitSecs = snap.thermalState == "CRITICAL" ? 6 : 4
+                for remaining in stride(from: waitSecs, through: 1, by: -1) {
+                    if Task.isCancelled || self.skipCooldownRequested { break }
+                    self.imageCooldownSeconds = remaining
+                    self.imageProgress = 0.02
+                    self.imagePhaseText = "Cooling Apple Silicon GPU (\(remaining)s)…"
+                    self.imageDetailStatus = snap.thermalState == "CRITICAL"
+                        ? "Your Mac is very hot after back-to-back renders — brief cooldown prevents stalls"
+                        : "Your Mac is hot after consecutive renders — short breather keeps renders fast"
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                self.imageCooldownSeconds = 0
+                if Task.isCancelled { return }
+            }
+
             var effectivePrompt = prompt
 
             // Optional Vision Inspo Style Fusion: study unlimited inspo images locally while keeping user's prompt dominant
@@ -1359,17 +1431,21 @@ final class AppState {
                 ) {
                     effectivePrompt = "\(prompt). Visual style inspired by reference moodboard: \(styleCue)"
                 }
+                if Task.isCancelled { return }
             }
 
-            // Smart 24GB memory handoff: free Ollama LLM before MLX diffusion
-            imagePhaseText = "Freeing Unified Memory for Apple Silicon diffusion…"
-            await OllamaClient.shared.unloadAllModels()
+            // Quick unified memory handoff: free any loaded Ollama LLM before MLX diffusion (2.5s bounded timeout)
+            if ollamaOnline {
+                imagePhaseText = "Clearing unified memory for Apple Silicon diffusion…"
+                await OllamaClient.shared.unloadAllModels()
+            }
+            if Task.isCancelled { return }
 
             let online = await MediaEngineClient.shared.ensureRunning()
             mediaEngineOnline = online
             guard online else {
-                isGeneratingImage = false
                 imagePhaseText = "Media engine offline."
+                imageDetailStatus = "Could not connect to the local Apple Silicon engine."
                 notify("Could not start local MLX media engine.")
                 return
             }
@@ -1390,8 +1466,21 @@ final class AppState {
                     await MainActor.run {
                         self.imageProgress = ev.progress
                         self.imagePhaseText = ev.message
+                        let liveSnap = SystemTelemetry.snapshot()
+                        self.telemetry = liveSnap
+                        if ev.phase == "waiting" {
+                            self.imageDetailStatus = "Previous GPU render is finishing its memory cleanup — starting automatically"
+                        } else if ev.phase == "memory" {
+                            self.imageDetailStatus = "Reclaiming Apple Silicon GPU memory for stable back-to-back renders"
+                        } else if liveSnap.thermalState == "ELEVATED" || liveSnap.thermalState == "CRITICAL" {
+                            self.imageDetailStatus = "Mac is running hot — Apple Silicon is throttling slightly while rendering"
+                        } else {
+                            self.imageDetailStatus = "Running privately on Apple Silicon"
+                        }
                     }
                 }
+
+                if Task.isCancelled { return }
 
                 let item = GeneratedImageItem(
                     prompt: prompt,
@@ -1404,18 +1493,31 @@ final class AppState {
                     durationSec: res.durationSec
                 )
                 generatedImages.insert(item, at: 0)
-                selectedImageId = item.id
                 loadedImageModel = res.modelId
+                lastImageFinishedAt = Date()
+                // Unlock Imagine UI immediately BEFORE revealing the new image or refreshing disk cache metadata!
+                isGeneratingImage = false
+                selectedImageId = item.id
+                imageDetailStatus = ""
                 persistVault()
-                await refreshMediaModels()
-                let refSummary = refPaths.isEmpty ? "" : " from \(refPaths.count) inspo"
-                notify("Synthesized \(res.width)×\(res.height)\(refSummary) in \(String(format: "%.1fs", res.durationSec))")
-            } catch {
-                notify("Image synthesis error: \(error.localizedDescription)")
-                imagePhaseText = error.localizedDescription
-            }
 
-            isGeneratingImage = false
+                let refSummary = refPaths.isEmpty ? "" : " from \(refPaths.count) inspo"
+                notify("Created \(res.width)×\(res.height)\(refSummary) in \(String(format: "%.1fs", res.durationSec))")
+
+                // Refresh HF cache inventory asynchronously without ever blocking the next back-to-back render
+                Task { [weak self] in
+                    await self?.refreshMediaModels()
+                }
+            } catch is CancellationError {
+                imagePhaseText = "Cancelled"
+                imageDetailStatus = ""
+            } catch {
+                if !Task.isCancelled {
+                    notify("Image error: \(error.localizedDescription)")
+                    imagePhaseText = error.localizedDescription
+                    imageDetailStatus = ""
+                }
+            }
         }
     }
 

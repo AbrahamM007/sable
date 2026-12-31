@@ -354,10 +354,13 @@ struct RichMarkdownView: View {
                 }
                 let content = codeLines.joined(separator: "\n")
 
-                if lang == "mermaid" || lang == "diagram" {
+                if lang == "mermaid" || lang == "diagram" || lang == "mmd" || lang == "flowchart" || ((lang.isEmpty || lang == "text" || lang == "txt") && looksLikeMermaid(content)) {
                     blocks.append(.diagram(id: bumpId(), source: content, closed: closed))
                 } else if lang == "svg" {
                     blocks.append(.liveUI(id: bumpId(), isSVG: true, title: customTitle.isEmpty ? "Vector Graphic" : customTitle, source: content, closed: closed))
+                } else if (lang == "table" || lang == "markdown" || lang == "md" || lang == "text" || lang.isEmpty),
+                          let parsedTable = parsePureMarkdownTable(content) {
+                    blocks.append(.table(id: bumpId(), headers: parsedTable.headers, rows: parsedTable.rows, raw: content))
                 } else if lang == "sable-ui" || lang == "kora-ui" || lang == "widget" || lang == "ui" || (lang == "html" && (content.contains("<") && content.count > 35)) {
                     let resolvedTitle = customTitle.isEmpty ? extractHTMLTitle(content) ?? "Custom Display" : customTitle
                     blocks.append(.liveUI(id: bumpId(), isSVG: false, title: resolvedTitle, source: content, closed: closed))
@@ -426,21 +429,52 @@ struct RichMarkdownView: View {
                 continue
             }
 
-            // 5. Markdown Table (| a | b | followed by | --- | --- |)
-            if trimmed.contains("|") && i + 1 < lines.count && isTableSeparator(lines[i + 1]) {
+            // 4.5. Raw HTML <table>...</table> block emitted inline by local models
+            if trimmed.lowercased().hasPrefix("<table") {
+                let rawStart = i
+                var htmlLines: [String] = []
+                while i < lines.count {
+                    htmlLines.append(lines[i])
+                    if lines[i].lowercased().contains("</table>") {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                let rawHTML = htmlLines.joined(separator: "\n")
+                if let parsed = parseHTMLTable(rawHTML) {
+                    blocks.append(.table(id: bumpId(), headers: parsed.headers, rows: parsed.rows, raw: parsed.markdown))
+                } else {
+                    blocks.append(.liveUI(id: bumpId(), isSVG: false, title: "Table", source: rawHTML, closed: true))
+                }
+                _ = rawStart
+                continue
+            }
+
+            // 5. Markdown Table (| a | b | followed by | --- | --- |, allowing optional blank line before separator)
+            if trimmed.contains("|"), let sepIdx = tableSeparatorIndex(after: i, in: lines) {
                 let rawStart = i
                 let headers = splitTableRow(trimmed)
-                i += 2
+                i = sepIdx + 1
                 var rows: [[String]] = []
                 while i < lines.count {
                     let rt = lines[i].trimmingCharacters(in: .whitespaces)
                     if rt.isEmpty || !rt.contains("|") { break }
-                    rows.append(splitTableRow(rt))
+                    if isTableSeparator(rt) {
+                        i += 1
+                        continue
+                    }
+                    let cells = splitTableRow(rt)
+                    if !cells.isEmpty {
+                        rows.append(cells)
+                    }
                     i += 1
                 }
-                let rawTable = lines[rawStart..<i].joined(separator: "\n")
-                blocks.append(.table(id: bumpId(), headers: headers, rows: rows, raw: rawTable))
-                continue
+                if !headers.isEmpty {
+                    let rawTable = lines[rawStart..<i].joined(separator: "\n")
+                    blocks.append(.table(id: bumpId(), headers: headers, rows: rows, raw: rawTable))
+                    continue
+                }
             }
 
             // 6. Lists (Bulleted, Checklists, or Numbered)
@@ -487,9 +521,10 @@ struct RichMarkdownView: View {
                 let pt = lines[i].trimmingCharacters(in: .whitespaces)
                 if pt.isEmpty || pt.hasPrefix("```") || pt.hasPrefix("#") || pt.hasPrefix(">")
                     || pt.hasPrefix("[[OPEN_FILE:")
+                    || pt.lowercased().hasPrefix("<table")
                     || pt == "---" || pt == "***"
                     || isUnorderedListLine(pt) || isOrderedListLine(pt)
-                    || (pt.contains("|") && i + 1 < lines.count && isTableSeparator(lines[i + 1])) {
+                    || (pt.contains("|") && tableSeparatorIndex(after: i, in: lines) != nil) {
                     break
                 }
                 paraLines.append(lines[i])
@@ -515,18 +550,124 @@ struct RichMarkdownView: View {
         return t.isEmpty ? nil : String(t.prefix(40))
     }
 
+    private func looksLikeMermaid(_ content: String) -> Bool {
+        let firstLine = content
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty && !$0.hasPrefix("%%") }) ?? ""
+        let lower = firstLine.lowercased()
+        let starters = [
+            "flowchart ", "flowchart\n", "graph ", "sequencediagram", "classdiagram",
+            "statediagram", "erdiagram", "gantt", "pie", "mindmap", "timeline",
+            "gitgraph", "journey", "quadrantchart", "xychart-beta", "c4context", "sankey-beta"
+        ]
+        return starters.contains { lower.hasPrefix($0) || lower == $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private func tableSeparatorIndex(after headerIndex: Int, in lines: [String]) -> Int? {
+        if headerIndex + 1 < lines.count && isTableSeparator(lines[headerIndex + 1]) {
+            return headerIndex + 1
+        }
+        // Tolerate a single blank line between header and separator (emitted by some local LLMs)
+        if headerIndex + 2 < lines.count,
+           lines[headerIndex + 1].trimmingCharacters(in: .whitespaces).isEmpty,
+           isTableSeparator(lines[headerIndex + 2]) {
+            return headerIndex + 2
+        }
+        return nil
+    }
+
+    private func parsePureMarkdownTable(_ content: String) -> (headers: [String], rows: [[String]])? {
+        let lines = content.replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard lines.count >= 2, lines[0].contains("|"), isTableSeparator(lines[1]) else { return nil }
+        let headers = splitTableRow(lines[0])
+        guard !headers.isEmpty else { return nil }
+        var rows: [[String]] = []
+        for idx in 2..<lines.count {
+            let ln = lines[idx]
+            if isTableSeparator(ln) { continue }
+            guard ln.contains("|") else { return nil }
+            rows.append(splitTableRow(ln))
+        }
+        return (headers, rows)
+    }
+
+    private func parseHTMLTable(_ html: String) -> (headers: [String], rows: [[String]], markdown: String)? {
+        guard let trRegex = try? NSRegularExpression(pattern: #"<tr\b[^>]*>([\s\S]*?)</tr>"#, options: [.caseInsensitive]),
+              let cellRegex = try? NSRegularExpression(pattern: #"<(th|td)\b[^>]*>([\s\S]*?)</\1>"#, options: [.caseInsensitive]),
+              let tagStripRegex = try? NSRegularExpression(pattern: #"<[^>]+>"#, options: []) else {
+            return nil
+        }
+
+        let nsHTML = html as NSString
+        let trMatches = trRegex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
+        guard !trMatches.isEmpty else { return nil }
+
+        func cleanCell(_ raw: String) -> String {
+            let noBr = raw.replacingOccurrences(of: #"<br\s*/?>"#, with: " ", options: .regularExpression)
+            let stripped = tagStripRegex.stringByReplacingMatches(
+                in: noBr,
+                range: NSRange(location: 0, length: (noBr as NSString).length),
+                withTemplate: ""
+            )
+            return stripped
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#39;", with: "'")
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        var headers: [String] = []
+        var rows: [[String]] = []
+        for (idx, trMatch) in trMatches.enumerated() {
+            let rowInner = nsHTML.substring(with: trMatch.range(at: 1))
+            let nsRow = rowInner as NSString
+            let cells = cellRegex.matches(in: rowInner, range: NSRange(location: 0, length: nsRow.length))
+            guard !cells.isEmpty else { continue }
+            let isHeaderRow = idx == 0 || nsRow.substring(with: cells[0].range(at: 1)).lowercased() == "th"
+            let vals = cells.map { cleanCell(nsRow.substring(with: $0.range(at: 2))) }
+            if headers.isEmpty && isHeaderRow {
+                headers = vals
+            } else {
+                rows.append(vals)
+            }
+        }
+        guard !headers.isEmpty else { return nil }
+        let headerLine = "| " + headers.joined(separator: " | ") + " |"
+        let sepLine = "| " + headers.map { _ in "---" }.joined(separator: " | ") + " |"
+        let bodyLines = rows.map { r in
+            let padded = (0..<headers.count).map { $0 < r.count ? r[$0] : "" }
+            return "| " + padded.joined(separator: " | ") + " |"
+        }
+        let md = ([headerLine, sepLine] + bodyLines).joined(separator: "\n")
+        return (headers, rows, md)
+    }
+
     private func isTableSeparator(_ line: String) -> Bool {
-        let t = line.trimmingCharacters(in: .whitespaces)
-        guard t.contains("-") && t.contains("|") else { return false }
-        let allowed = CharacterSet(charactersIn: "|-: ")
+        let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dashChars = CharacterSet(charactersIn: "-–—─═")
+        let hasDash = t.unicodeScalars.contains { dashChars.contains($0) }
+        let hasDivider = t.contains("|") || t.contains("+") || t.contains("┼")
+        guard hasDash && hasDivider else { return false }
+        let allowed = CharacterSet(charactersIn: "|+-: \t–—─═┼├┤┬┴")
         return t.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
     private func splitTableRow(_ line: String) -> [String] {
-        var s = line.trimmingCharacters(in: .whitespaces)
+        var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("|") { s.removeFirst() }
-        if s.hasSuffix("|") { s.removeLast() }
-        return s.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+        if s.hasSuffix("|") && !s.hasSuffix("\\|") { s.removeLast() }
+        let placeholder = "\u{0007}"
+        let protected = s.replacingOccurrences(of: "\\|", with: placeholder)
+        return protected
+            .components(separatedBy: "|")
+            .map { $0.replacingOccurrences(of: placeholder, with: "|").trimmingCharacters(in: .whitespaces) }
     }
 
     private func isUnorderedListLine(_ trimmed: String) -> Bool {
@@ -566,7 +707,7 @@ private struct StreamingVisualPlaceholder: View {
     }
 }
 
-// MARK: - Rich Structured Data Table Card
+// MARK: - Rich Structured Data Table Card (Cross-macOS Deterministic Column Layout)
 struct RichTableCard: View {
     let headers: [String]
     let rows: [[String]]
@@ -575,13 +716,47 @@ struct RichTableCard: View {
 
     @State private var copied = false
 
+    private var columnWidths: [CGFloat] {
+        let count = max(1, headers.count)
+        return (0..<count).map { cIdx in
+            let headerLen = cIdx < headers.count ? stripMarkdownLength(headers[cIdx]) : 6
+            let maxRowLen = rows.reduce(0) { acc, row in
+                guard cIdx < row.count else { return acc }
+                return max(acc, stripMarkdownLength(row[cIdx]))
+            }
+            let chars = max(headerLen, maxRowLen)
+            let est = CGFloat(chars) * 7.6 + 32
+            return min(280, max(116, est))
+        }
+    }
+
+    private func stripMarkdownLength(_ raw: String) -> Int {
+        raw.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .count
+    }
+
+    private func attributedCell(_ raw: String) -> AttributedString {
+        if let parsed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return parsed
+        }
+        return AttributedString(raw)
+    }
+
     var body: some View {
+        let widths = columnWidths
+        let totalTableWidth = widths.reduce(0, +)
+
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "tablecells")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(KORATheme.oakDeep)
-                Text("Table · \(rows.count) rows")
+                Text("Table · \(rows.count) row\(rows.count == 1 ? "" : "s")")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(KORATheme.inkSecondary)
                 Spacer()
@@ -620,36 +795,52 @@ struct RichTableCard: View {
 
             Divider().overlay(KORATheme.hairline)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    GridRow {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
-                            Text(h)
+            ScrollView(.horizontal, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Header Row
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { cIdx, h in
+                            Text(attributedCell(h))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(KORATheme.espresso)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
-                                .frame(minWidth: 110, alignment: .leading)
+                                .frame(width: widths[cIdx], alignment: .leading)
                         }
                     }
+                    .frame(minWidth: totalTableWidth, alignment: .leading)
                     .background(KORATheme.tileOak.opacity(0.36))
 
+                    Divider().overlay(KORATheme.hairline)
+
+                    // Data Rows
                     ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                        GridRow {
+                        HStack(alignment: .top, spacing: 0) {
                             ForEach(0..<headers.count, id: \.self) { cIdx in
                                 let cell = cIdx < row.count ? row[cIdx] : ""
-                                Text(cell)
+                                Text(attributedCell(cell))
                                     .font(.system(size: 12.5, weight: cIdx == 0 ? .medium : .regular))
                                     .foregroundStyle(cIdx == 0 ? KORATheme.inkPrimary : KORATheme.inkSecondary)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 9)
-                                    .frame(minWidth: 110, alignment: .leading)
+                                    .frame(width: widths[cIdx], alignment: .leading)
                             }
                         }
+                        .frame(minWidth: totalTableWidth, alignment: .leading)
                         .background(rIdx % 2 == 0 ? KORATheme.graphite : KORATheme.plasterTint.opacity(0.55))
+
+                        if rIdx < rows.count - 1 {
+                            Divider().overlay(KORATheme.hairline.opacity(0.65))
+                        }
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .background(KORATheme.graphite)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -755,6 +946,7 @@ struct InlineDiagramCard: View {
     let mermaidSource: String
     var onOpenInViewer: (() -> Void)? = nil
     @State private var showSource = false
+    @State private var diagramHeight: CGFloat = 290
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -801,9 +993,16 @@ struct InlineDiagramCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(KORATheme.graphite)
             } else {
-                OfflineMermaidWebView(source: mermaidSource)
-                    .frame(height: 290)
-                    .background(KORATheme.graphite)
+                OfflineMermaidWebView(source: mermaidSource) { h in
+                    let clamped = max(180, min(560, h + 16))
+                    if abs(clamped - diagramHeight) > 10 {
+                        withAnimation(KORATheme.springFluid) {
+                            diagramHeight = clamped
+                        }
+                    }
+                }
+                .frame(height: diagramHeight)
+                .background(KORATheme.graphite)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -872,7 +1071,8 @@ struct InlineWebArtifactCard: View {
                 .background(KORATheme.void)
             } else {
                 SandboxedArtifactWebView(
-                    html: isSVG ? wrapSVG(source) : wrapKoraThemedHTML(source),
+                    html: isSVG ? wrapSVG(source) : SableWebThemes.wrapHTML(source, includeResizeBridge: true),
+                    injectMermaid: source.lowercased().contains("mermaid"),
                     onMeasuredHeight: { h in
                         let clamped = max(140, min(520, h))
                         if abs(clamped - contentHeight) > 8 {
@@ -901,8 +1101,37 @@ struct InlineWebArtifactCard: View {
         </style></head><body>\(svg)</body></html>
         """
     }
+}
 
-    private func wrapKoraThemedHTML(_ raw: String) -> String {
+// MARK: - Shared Wood-on-Concrete HTML Theme & Bundled Offline Mermaid Loader
+enum SableWebThemes {
+    static let bundledMermaidJS: String? = {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let res = Bundle.main.url(forResource: "mermaid.min", withExtension: "js") {
+            candidates.append(res)
+        }
+        if let resDir = Bundle.main.resourceURL {
+            candidates.append(resDir.appendingPathComponent("mermaid.min.js"))
+        }
+        candidates.append(
+            Bundle.main.bundleURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("assets/mermaid.min.js")
+        )
+        candidates.append(
+            URL(fileURLWithPath: fm.currentDirectoryPath)
+                .appendingPathComponent("assets/mermaid.min.js")
+        )
+        for url in candidates where fm.fileExists(atPath: url.path) {
+            if let js = try? String(contentsOf: url, encoding: .utf8), !js.isEmpty {
+                return js
+            }
+        }
+        return nil
+    }()
+
+    static func wrapHTML(_ raw: String, includeResizeBridge: Bool = true) -> String {
         let sableBaseCSS = """
         <style id="__sable_base">
         :root {
@@ -925,9 +1154,34 @@ struct InlineWebArtifactCard: View {
           font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
           -webkit-font-smoothing: antialiased;
         }
+        table {
+          width: 100%;
+          border-collapse: collapse;
+          background: var(--sable-surface);
+          border-radius: 12px;
+          overflow: hidden;
+          border: 1px solid var(--sable-border);
+          font-size: 13px;
+        }
+        th {
+          background: #EFE7DB;
+          color: var(--sable-walnut);
+          text-align: left;
+          font-weight: 600;
+          padding: 10px 13px;
+          border-bottom: 1px solid var(--sable-border);
+        }
+        td {
+          padding: 9px 13px;
+          border-bottom: 1px solid rgba(35,31,27,0.06);
+          vertical-align: top;
+        }
+        tr:nth-child(even) td { background: #FAF8F4; }
+        tr:last-child td { border-bottom: none; }
+        svg { max-width: 100%; height: auto; }
         </style>
         """
-        let resizeScript = """
+        let resizeScript = includeResizeBridge ? """
         <script>
         (function(){
           function report(){
@@ -942,16 +1196,19 @@ struct InlineWebArtifactCard: View {
           }
         })();
         </script>
-        """
+        """ : ""
+
         if raw.lowercased().contains("<html") {
             var out = raw
             if let headClose = out.range(of: "</head>", options: .caseInsensitive) {
                 out.insert(contentsOf: sableBaseCSS, at: headClose.lowerBound)
             }
-            if let bodyClose = out.range(of: "</body>", options: .caseInsensitive) {
-                out.insert(contentsOf: resizeScript, at: bodyClose.lowerBound)
-            } else {
-                out += resizeScript
+            if !resizeScript.isEmpty {
+                if let bodyClose = out.range(of: "</body>", options: .caseInsensitive) {
+                    out.insert(contentsOf: resizeScript, at: bodyClose.lowerBound)
+                } else {
+                    out += resizeScript
+                }
             }
             return out
         }
@@ -959,13 +1216,19 @@ struct InlineWebArtifactCard: View {
     }
 }
 
-// MARK: - Offline Mermaid WKWebView (Uses Bundled mermaid.min.js)
+// MARK: - Offline Mermaid WKWebView (Direct WKUserScript Injection — Works 100% Offline on Every Mac!)
 struct OfflineMermaidWebView: NSViewRepresentable {
     let source: String
+    var onMeasuredHeight: ((CGFloat) -> Void)? = nil
 
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
-        cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        cfg.userContentController.add(context.coordinator, name: "sableDiagramHeight")
+        // Inject bundled mermaid.min.js directly via WKUserScript — zero file:// origin/sandbox blocks on any Mac!
+        if let mermaidJS = SableWebThemes.bundledMermaidJS {
+            let userScript = WKUserScript(source: mermaidJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            cfg.userContentController.addUserScript(userScript)
+        }
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.setValue(false, forKey: "drawsBackground")
         loadDiagram(into: web)
@@ -973,104 +1236,196 @@ struct OfflineMermaidWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ web: WKWebView, context: Context) {
+        context.coordinator.onMeasuredHeight = onMeasuredHeight
         if context.coordinator.lastSource != source {
             context.coordinator.lastSource = source
             loadDiagram(into: web)
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(lastSource: source) }
-
-    final class Coordinator {
-        var lastSource: String
-        init(lastSource: String) { self.lastSource = lastSource }
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "sableDiagramHeight")
     }
 
-    private func locateMermaidJS() -> URL? {
-        if let res = Bundle.main.url(forResource: "mermaid.min", withExtension: "js") {
-            return res
+    func makeCoordinator() -> Coordinator {
+        Coordinator(lastSource: source, onMeasuredHeight: onMeasuredHeight)
+    }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        var lastSource: String
+        var onMeasuredHeight: ((CGFloat) -> Void)?
+
+        init(lastSource: String, onMeasuredHeight: ((CGFloat) -> Void)?) {
+            self.lastSource = lastSource
+            self.onMeasuredHeight = onMeasuredHeight
         }
-        let fallback = Bundle.main.bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("assets/mermaid.min.js")
-        if FileManager.default.fileExists(atPath: fallback.path) {
-            return fallback
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "sableDiagramHeight", let num = message.body as? NSNumber else { return }
+            let h = CGFloat(num.doubleValue)
+            DispatchQueue.main.async { [weak self] in
+                self?.onMeasuredHeight?(h)
+            }
         }
-        return nil
     }
 
     private func loadDiagram(into web: WKWebView) {
-        let jsURL = locateMermaidJS()
-        let scriptTag = jsURL.map { "<script src=\"\($0.lastPathComponent)\"></script>" } ?? ""
-        let escaped = source
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        let jsonData = (try? JSONSerialization.data(withJSONObject: [source])) ?? Data("[\"\"]".utf8)
+        let jsonArrayLiteral = String(data: jsonData, encoding: .utf8) ?? "[\"\"]"
 
         let html = """
         <!doctype html>
         <html>
         <head>
         <meta charset="utf-8" />
-        \(scriptTag)
         <style>
+          * { box-sizing: border-box; }
           html, body {
-            margin: 0; padding: 16px;
+            margin: 0; padding: 18px;
             background: #FAF8F4;
             color: #231F1B;
             font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
             display: flex; align-items: center; justify-content: center;
-            min-height: calc(100vh - 32px);
+            min-height: 160px;
             overflow: auto;
           }
-          #diagram { width: 100%; display: flex; justify-content: center; }
-          #diagram svg { max-width: 100%; height: auto; }
-          .err { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: #655C52; white-space: pre-wrap; padding: 12px; border: 1px solid rgba(35,31,27,0.12); border-radius: 8px; }
+          #diagram { width: 100%; display: flex; justify-content: center; align-items: center; }
+          #diagram svg { max-width: 100%; height: auto; display: block; }
+          .err {
+            width: 100%;
+            font-family: ui-monospace, SFMono-Regular, monospace;
+            font-size: 11.5px;
+            line-height: 1.5;
+            color: #655C52;
+            background: #F1EDE6;
+            white-space: pre-wrap;
+            padding: 14px;
+            border: 1px solid rgba(35,31,27,0.12);
+            border-radius: 10px;
+          }
+          .err-title {
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+            font-size: 12px;
+            font-weight: 600;
+            color: #3E2D20;
+            margin-bottom: 6px;
+          }
         </style>
         </head>
         <body>
-        <div id="diagram"><pre class="mermaid">\(escaped)</pre></div>
+        <div id="diagram"></div>
         <script>
-          if (typeof mermaid !== 'undefined') {
-            mermaid.initialize({
-              startOnLoad: true,
-              theme: 'base',
-              securityLevel: 'loose',
-              themeVariables: {
-                darkMode: false,
-                background: '#FAF8F4',
-                primaryColor: '#F1EDE6',
-                primaryTextColor: '#231F1B',
-                primaryBorderColor: '#C5B6A2',
-                lineColor: '#9E734B',
-                secondaryColor: '#EAE1D3',
-                tertiaryColor: '#FAF8F4',
-                edgeLabelBackground: '#FAF8F4',
-                clusterBkg: '#F4F0E8',
-                clusterBorder: '#D2C5B3',
-                fontFamily: '-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif',
-                fontSize: '13px'
-              }
-            });
-          } else {
-            document.getElementById('diagram').innerHTML = '<div class="err">Diagram source:\\n' + document.querySelector('.mermaid').textContent + '</div>';
+        (async function() {
+          const raw = (\(jsonArrayLiteral))[0] || '';
+          const container = document.getElementById('diagram');
+
+          function reportHeight() {
+            const rect = container.getBoundingClientRect();
+            const h = Math.max(rect.height + 36, document.body.scrollHeight, 180);
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sableDiagramHeight) {
+              window.webkit.messageHandlers.sableDiagramHeight.postMessage(h);
+            }
           }
+
+          function cleanPass1(src) {
+            let s = src.replace(/\\r\\n/g, '\\n').trim();
+            s = s.replace(/^```(?:mermaid|diagram|mmd)?\\s*/i, '').replace(/```\\s*$/i, '').trim();
+            if (/^mermaid\\s*$/im.test(s.split('\\n')[0] || '')) {
+              s = s.split('\\n').slice(1).join('\\n').trim();
+            }
+            s = s.replace(/[\\u201C\\u201D]/g, '"').replace(/[\\u2018\\u2019]/g, "'");
+            s = s.replace(/\\u2192|\\u2794|\\u21D2/g, '-->');
+            s = s.replace(/<br\\s*\\/?>/gi, '<br/>');
+            return s;
+          }
+
+          function cleanPass2(src) {
+            // Auto-quote unquoted node labels containing parentheses, slashes, colons, or ampersands
+            return src.split('\\n').map(function(line) {
+              const t = line.trim();
+              if (!t || t.startsWith('%%') || /^(flowchart|graph|subgraph|end|style|classDef|class|linkStyle|direction)\\b/i.test(t)) {
+                return line;
+              }
+              return line.replace(/([A-Za-z0-9_]+)\\[([^\\]"\\n]+)\\]/g, function(m, id, label) {
+                if (/[():,&\\/]/.test(label)) {
+                  return id + '["' + label.replace(/"/g, "'").trim() + '"]';
+                }
+                return m;
+              });
+            }).join('\\n');
+          }
+
+          if (typeof mermaid === 'undefined') {
+            container.innerHTML = '<div class="err"><div class="err-title">Diagram source</div>' + raw.replace(/</g, '&lt;') + '</div>';
+            reportHeight();
+            return;
+          }
+
+          mermaid.initialize({
+            startOnLoad: false,
+            theme: 'base',
+            securityLevel: 'loose',
+            suppressErrorRendering: true,
+            themeVariables: {
+              darkMode: false,
+              background: '#FAF8F4',
+              primaryColor: '#F1EDE6',
+              primaryTextColor: '#231F1B',
+              primaryBorderColor: '#C5B6A2',
+              lineColor: '#9E734B',
+              secondaryColor: '#EAE1D3',
+              tertiaryColor: '#FAF8F4',
+              edgeLabelBackground: '#FAF8F4',
+              clusterBkg: '#F4F0E8',
+              clusterBorder: '#D2C5B3',
+              fontFamily: '-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif',
+              fontSize: '13px'
+            }
+          });
+
+          const pass1 = cleanPass1(raw);
+          const attempts = [pass1, cleanPass2(pass1)];
+          let rendered = false;
+
+          for (let idx = 0; idx < attempts.length; idx++) {
+            try {
+              const res = await mermaid.render('sable_mmd_' + Date.now() + '_' + idx, attempts[idx]);
+              container.innerHTML = res.svg;
+              if (res.bindFunctions) { res.bindFunctions(container); }
+              rendered = true;
+              break;
+            } catch (e) {
+              // Try next sanitizer pass
+            }
+          }
+
+          if (!rendered) {
+            container.innerHTML = '<div class="err"><div class="err-title">Diagram source</div>' + raw.replace(/</g, '&lt;') + '</div>';
+          }
+          setTimeout(reportHeight, 50);
+          setTimeout(reportHeight, 220);
+        })();
         </script>
         </body>
         </html>
         """
-        web.loadHTMLString(html, baseURL: jsURL?.deletingLastPathComponent())
+        web.loadHTMLString(html, baseURL: nil)
     }
 }
 
 // MARK: - Live HTML/SVG Sandboxed Artifact WKWebView with Auto-Height Bridge
 struct SandboxedArtifactWebView: NSViewRepresentable {
     let html: String
+    var injectMermaid: Bool = false
     var onMeasuredHeight: ((CGFloat) -> Void)? = nil
 
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.userContentController.add(context.coordinator, name: "koraHeight")
+        if injectMermaid, let mermaidJS = SableWebThemes.bundledMermaidJS {
+            let userScript = WKUserScript(source: mermaidJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            cfg.userContentController.addUserScript(userScript)
+        }
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.setValue(false, forKey: "drawsBackground")
         web.loadHTMLString(html, baseURL: nil)
@@ -1083,6 +1438,10 @@ struct SandboxedArtifactWebView: NSViewRepresentable {
             context.coordinator.lastHTML = html
             web.loadHTMLString(html, baseURL: nil)
         }
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "koraHeight")
     }
 
     func makeCoordinator() -> Coordinator {

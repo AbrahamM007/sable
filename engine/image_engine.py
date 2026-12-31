@@ -5,12 +5,14 @@ import math
 import os
 import random
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
 import mlx.core as mx
+import psutil
 from huggingface_hub import scan_cache_dir
 from PIL import Image, ImageOps
 
@@ -90,12 +92,20 @@ def inspect_cached_repos() -> dict[str, float]:
 
 
 class _StepCallback:
-    def __init__(self, total_steps: int, on_progress: Callable[[int, int, str], None]):
+    def __init__(
+        self,
+        total_steps: int,
+        on_progress: Callable[[int, int, str], None],
+        cancel_event: Optional[threading.Event] = None,
+    ):
         self.total_steps = max(1, total_steps)
         self.on_progress = on_progress
+        self.cancel_event = cancel_event
         self.step_count = 0
 
     def call_in_loop(self, t, seed, prompt, latents, config, time_steps, **kwargs):
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise RuntimeError("Image generation cancelled.")
         self.step_count += 1
         step = min(self.step_count, self.total_steps)
         self.on_progress(step, self.total_steps, f"Denoising step {step} / {self.total_steps}")
@@ -201,6 +211,38 @@ class ImageEngine:
         self._loaded_id: Optional[str] = None
         self._loaded_edit_mode: bool = False
         self._model = None
+        self._cancel_event = threading.Event()
+        self._configure_mlx_memory_limit()
+
+    def _configure_mlx_memory_limit(self) -> None:
+        """Keep MLX Metal cache bounded so back-to-back renders never exhaust unified memory."""
+        try:
+            total_gb = psutil.virtual_memory().total / (1024 ** 3)
+            cache_bytes = int((1.0 if total_gb <= 26 else 2.0) * (1024 ** 3))
+            if hasattr(mx, "set_cache_limit"):
+                mx.set_cache_limit(cache_bytes)
+            elif hasattr(mx, "metal") and hasattr(mx.metal, "set_cache_limit"):
+                mx.metal.set_cache_limit(cache_bytes)
+        except Exception:
+            pass
+
+    def _flush_mlx_memory(self) -> None:
+        gc.collect()
+        try:
+            if hasattr(mx, "synchronize"):
+                mx.synchronize()
+        except Exception:
+            pass
+        try:
+            mx.clear_cache()
+        except Exception:
+            try:
+                mx.metal.clear_cache()
+            except Exception:
+                pass
+
+    def request_cancel(self) -> None:
+        self._cancel_event.set()
 
     @property
     def loaded_model_id(self) -> Optional[str]:
@@ -212,14 +254,7 @@ class ImageEngine:
             self._model = None
         self._loaded_id = None
         self._loaded_edit_mode = False
-        gc.collect()
-        try:
-            mx.clear_cache()
-        except Exception:
-            try:
-                mx.metal.clear_cache()
-            except Exception:
-                pass
+        self._flush_mlx_memory()
 
     def _load(self, model_id: str, on_status: Callable[[str], None], use_edit: bool = False) -> None:
         if self._loaded_id == model_id and self._loaded_edit_mode == use_edit and self._model is not None:
@@ -288,9 +323,22 @@ class ImageEngine:
         on_event: Callable[[dict], None],
     ) -> dict:
         t0 = time.perf_counter()
+        self._cancel_event.clear()
         actual_seed = seed if (seed is not None and seed >= 0) else random.randint(0, 2**31 - 1)
         w = max(256, (width // 16) * 16)
         h = max(256, (height // 16) * 16)
+
+        # Keep Apple Silicon unified memory clean between back-to-back renders
+        vm = psutil.virtual_memory()
+        if vm.percent >= 78.0:
+            on_event(
+                {
+                    "phase": "memory",
+                    "progress": 0.04,
+                    "message": f"Clearing Apple Silicon GPU cache ({int(vm.percent)}% memory used)…",
+                }
+            )
+            self._flush_mlx_memory()
 
         # Merge image_paths + legacy single image_path, deduplicated in order
         raw_refs: list[str] = []
@@ -334,6 +382,7 @@ class ImageEngine:
                     "message": msg,
                 }
             ),
+            cancel_event=self._cancel_event,
         )
 
         prev_callbacks = None
@@ -345,91 +394,91 @@ class ImageEngine:
             except Exception:
                 pass
 
-        with tempfile.TemporaryDirectory(prefix="sable_inspo_") as tmp_dir_str:
-            tmp_dir = Path(tmp_dir_str)
+        generated = None
+        try:
+            with tempfile.TemporaryDirectory(prefix="sable_inspo_") as tmp_dir_str:
+                tmp_dir = Path(tmp_dir_str)
 
-            if use_flux2_inspo:
-                ref_inputs = _prepare_reference_inputs(
-                    valid_refs,
-                    max_refs=4,
-                    tmp_dir=tmp_dir,
-                    target_size=(1024, 1024),
-                )
-                sheet_note = (
-                    f" via {len(ref_inputs)} moodboard sheets"
-                    if len(valid_refs) > len(ref_inputs)
-                    else ""
-                )
-                on_event(
-                    {
-                        "phase": "denoising",
-                        "step": 0,
-                        "total_steps": steps,
-                        "progress": 0.16,
-                        "message": f"Conditioning on {len(valid_refs)} inspo image(s){sheet_note} ({w}×{h}, {steps} steps)…",
-                    }
-                )
-                generated = self._model.generate_image(
-                    seed=actual_seed,
-                    prompt=prompt,
-                    num_inference_steps=steps,
-                    height=h,
-                    width=w,
-                    guidance=1.0,
-                    image_paths=ref_inputs,
-                )
-            else:
-                ref_note = f" · {len(valid_refs)} ref" if valid_refs else ""
-                on_event(
-                    {
-                        "phase": "denoising",
-                        "step": 0,
-                        "total_steps": steps,
-                        "progress": 0.16,
-                        "message": f"Synthesizing {w}×{h} ({steps} steps{ref_note})…",
-                    }
-                )
-                kwargs = {
-                    "seed": actual_seed,
-                    "prompt": prompt,
-                    "num_inference_steps": steps,
-                    "height": h,
-                    "width": w,
-                }
-                if spec.backend == "flux2-klein-4b":
-                    kwargs["guidance"] = guidance if guidance > 0 else 1.0
-                elif spec.backend.startswith("flux1"):
-                    kwargs["guidance"] = guidance
-                elif guidance > 0:
-                    kwargs["guidance"] = guidance
-
-                if valid_refs:
+                if use_flux2_inspo:
                     ref_inputs = _prepare_reference_inputs(
                         valid_refs,
-                        max_refs=1,
+                        max_refs=4,
                         tmp_dir=tmp_dir,
-                        target_size=(w, h),
+                        target_size=(1024, 1024),
                     )
-                    kwargs["image_path"] = ref_inputs[0]
-                    kwargs["image_strength"] = image_strength if image_strength is not None else 0.55
+                    sheet_note = (
+                        f" via {len(ref_inputs)} moodboard sheets"
+                        if len(valid_refs) > len(ref_inputs)
+                        else ""
+                    )
+                    on_event(
+                        {
+                            "phase": "denoising",
+                            "step": 0,
+                            "total_steps": steps,
+                            "progress": 0.16,
+                            "message": f"Conditioning on {len(valid_refs)} inspo image(s){sheet_note} ({w}×{h}, {steps} steps)…",
+                        }
+                    )
+                    generated = self._model.generate_image(
+                        seed=actual_seed,
+                        prompt=prompt,
+                        num_inference_steps=steps,
+                        height=h,
+                        width=w,
+                        guidance=1.0,
+                        image_paths=ref_inputs,
+                    )
+                else:
+                    ref_note = f" · {len(valid_refs)} ref" if valid_refs else ""
+                    on_event(
+                        {
+                            "phase": "denoising",
+                            "step": 0,
+                            "total_steps": steps,
+                            "progress": 0.16,
+                            "message": f"Synthesizing {w}×{h} ({steps} steps{ref_note})…",
+                        }
+                    )
+                    kwargs = {
+                        "seed": actual_seed,
+                        "prompt": prompt,
+                        "num_inference_steps": steps,
+                        "height": h,
+                        "width": w,
+                    }
+                    if spec.backend == "flux2-klein-4b":
+                        kwargs["guidance"] = guidance if guidance > 0 else 1.0
+                    elif spec.backend.startswith("flux1"):
+                        kwargs["guidance"] = guidance
+                    elif guidance > 0:
+                        kwargs["guidance"] = guidance
 
-                generated = self._model.generate_image(**kwargs)
+                    if valid_refs:
+                        ref_inputs = _prepare_reference_inputs(
+                            valid_refs,
+                            max_refs=1,
+                            tmp_dir=tmp_dir,
+                            target_size=(w, h),
+                        )
+                        kwargs["image_path"] = ref_inputs[0]
+                        kwargs["image_strength"] = image_strength if image_strength is not None else 0.55
 
-        if prev_callbacks is not None and hasattr(self._model, "callbacks") and hasattr(self._model.callbacks, "in_loop"):
-            try:
-                self._model.callbacks.in_loop = prev_callbacks
-            except Exception:
-                pass
+                    generated = self._model.generate_image(**kwargs)
 
-        on_event({"phase": "saving", "progress": 0.96, "message": "Writing studio PNG…"})
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        generated.save(path=str(output_path), overwrite=True)
+            on_event({"phase": "saving", "progress": 0.96, "message": "Writing studio PNG…"})
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            generated.save(path=str(output_path), overwrite=True)
+        finally:
+            if prev_callbacks is not None and self._model is not None and hasattr(self._model, "callbacks") and hasattr(self._model.callbacks, "in_loop"):
+                try:
+                    self._model.callbacks.in_loop = prev_callbacks
+                except Exception:
+                    pass
+            generated = None
+            self._flush_mlx_memory()
 
         elapsed = round(time.perf_counter() - t0, 2)
-        try:
-            mx.clear_cache()
-        except Exception:
-            pass
 
         return {
             "path": str(output_path),

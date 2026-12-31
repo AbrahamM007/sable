@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODCACHE="$ROOT/.module-cache"
-VERSION="${SABLE_VERSION:-2.3.0}"
+VERSION="${SABLE_VERSION:-2.4.0}"
 APP="$ROOT/Sable.app"
 OUT_DIR="$ROOT/releases"
 DMG_NAME="Sable-${VERSION}-AppleSilicon.dmg"

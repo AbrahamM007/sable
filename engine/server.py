@@ -36,6 +36,26 @@ image_engine = ImageEngine()
 video_engine = VideoEngine()
 browser_engine = BrowserEngine()
 _gen_lock = threading.Lock()
+_busy_task: Optional[str] = None
+
+
+def _acquire_gen_lock_with_status(q: queue.Queue, label: str) -> None:
+    """Acquire _gen_lock while streaming clear waiting status events if a prior job is finishing."""
+    if _gen_lock.acquire(blocking=False):
+        return
+    waited = 0
+    while True:
+        current = _busy_task or "previous task"
+        q.put(
+            {
+                "phase": "waiting",
+                "progress": 0.02,
+                "message": f"Waiting for {current} to finish freeing Apple Silicon GPU memory ({waited}s)…",
+            }
+        )
+        if _gen_lock.acquire(timeout=1.0):
+            return
+        waited += 1
 
 
 class ImageGenRequest(BaseModel):
@@ -149,6 +169,8 @@ def health() -> dict:
         "mps_available": bool(torch.backends.mps.is_available()),
         "loaded_image_model": image_engine.loaded_model_id,
         "loaded_video_model": video_engine.loaded_model_id,
+        "busy": _busy_task is not None,
+        "busy_task": _busy_task,
         "memory_used_gb": round(vm.used / (1024 ** 3), 2),
         "memory_total_gb": round(vm.total / (1024 ** 3), 2),
         "memory_percent": vm.percent,
@@ -209,10 +231,21 @@ def list_models() -> dict:
 
 @app.post("/unload")
 def unload_all() -> dict:
+    global _busy_task
     with _gen_lock:
-        image_engine.unload()
-        video_engine.unload()
+        _busy_task = "memory cleanup"
+        try:
+            image_engine.unload()
+            video_engine.unload()
+        finally:
+            _busy_task = None
     return {"status": "unloaded"}
+
+
+@app.post("/image/cancel")
+def cancel_image() -> dict:
+    image_engine.request_cancel()
+    return {"status": "cancelling"}
 
 
 @app.post("/outpaint/cancel")
@@ -379,32 +412,36 @@ async def generate_image(req: ImageGenRequest):
     out_path = IMAGES_DIR / f"{file_id}.png"
 
     def worker():
-        with _gen_lock:
-            try:
-                if video_engine.loaded_model_id is not None:
-                    q.put({"phase": "handoff", "progress": 0.02, "message": "Releasing video weights from unified memory…"})
-                    video_engine.unload()
+        global _busy_task
+        _acquire_gen_lock_with_status(q, "image")
+        _busy_task = "image render"
+        try:
+            if video_engine.loaded_model_id is not None:
+                q.put({"phase": "handoff", "progress": 0.03, "message": "Releasing video weights from unified memory…"})
+                video_engine.unload()
 
-                result = image_engine.generate(
-                    model_id=req.model_id,
-                    prompt=req.prompt,
-                    width=req.width,
-                    height=req.height,
-                    steps=req.steps,
-                    guidance=req.guidance,
-                    seed=req.seed,
-                    output_path=out_path,
-                    image_path=req.image_path,
-                    image_paths=req.image_paths,
-                    image_strength=req.image_strength,
-                    reference_mode=req.reference_mode,
-                    on_event=lambda ev: q.put(ev),
-                )
-                q.put({"phase": "complete", "progress": 1.0, "message": "Synthesis complete", "result": result})
-            except Exception as exc:
-                q.put({"phase": "error", "message": str(exc)})
-            finally:
-                q.put(None)
+            result = image_engine.generate(
+                model_id=req.model_id,
+                prompt=req.prompt,
+                width=req.width,
+                height=req.height,
+                steps=req.steps,
+                guidance=req.guidance,
+                seed=req.seed,
+                output_path=out_path,
+                image_path=req.image_path,
+                image_paths=req.image_paths,
+                image_strength=req.image_strength,
+                reference_mode=req.reference_mode,
+                on_event=lambda ev: q.put(ev),
+            )
+            q.put({"phase": "complete", "progress": 1.0, "message": "Synthesis complete", "result": result})
+        except Exception as exc:
+            q.put({"phase": "error", "message": str(exc)})
+        finally:
+            _busy_task = None
+            _gen_lock.release()
+            q.put(None)
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -427,32 +464,36 @@ async def generate_video(req: VideoGenRequest):
     thumb_png = VIDEOS_DIR / f"{file_id}.png"
 
     def worker():
-        with _gen_lock:
-            try:
-                if image_engine.loaded_model_id is not None:
-                    q.put({"phase": "handoff", "progress": 0.02, "message": "Releasing image weights from unified memory…"})
-                    image_engine.unload()
+        global _busy_task
+        _acquire_gen_lock_with_status(q, "video")
+        _busy_task = "video render"
+        try:
+            if image_engine.loaded_model_id is not None:
+                q.put({"phase": "handoff", "progress": 0.02, "message": "Releasing image weights from unified memory…"})
+                image_engine.unload()
 
-                result = video_engine.generate(
-                    model_id=req.model_id,
-                    prompt=req.prompt,
-                    negative_prompt=req.negative_prompt,
-                    width=req.width,
-                    height=req.height,
-                    num_frames=req.num_frames,
-                    steps=req.steps,
-                    guidance=req.guidance,
-                    seed=req.seed,
-                    output_mp4=out_mp4,
-                    thumb_png=thumb_png,
-                    image_path=req.image_path,
-                    on_event=lambda ev: q.put(ev),
-                )
-                q.put({"phase": "complete", "progress": 1.0, "message": "Video render complete", "result": result})
-            except Exception as exc:
-                q.put({"phase": "error", "message": str(exc)})
-            finally:
-                q.put(None)
+            result = video_engine.generate(
+                model_id=req.model_id,
+                prompt=req.prompt,
+                negative_prompt=req.negative_prompt,
+                width=req.width,
+                height=req.height,
+                num_frames=req.num_frames,
+                steps=req.steps,
+                guidance=req.guidance,
+                seed=req.seed,
+                output_mp4=out_mp4,
+                thumb_png=thumb_png,
+                image_path=req.image_path,
+                on_event=lambda ev: q.put(ev),
+            )
+            q.put({"phase": "complete", "progress": 1.0, "message": "Video render complete", "result": result})
+        except Exception as exc:
+            q.put({"phase": "error", "message": str(exc)})
+        finally:
+            _busy_task = None
+            _gen_lock.release()
+            q.put(None)
 
     threading.Thread(target=worker, daemon=True).start()
 
