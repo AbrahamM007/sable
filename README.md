@@ -18,13 +18,11 @@ curl -fsSL https://raw.githubusercontent.com/AbrahamM007/sable/main/install.sh |
 
 ### **[Download Sable v2.4.0 for Apple Silicon (.dmg)](https://github.com/AbrahamM007/sable/raw/main/releases/Sable-2.4.0-AppleSilicon.dmg)**
 
-1. Open **`Sable-2.4.0-AppleSilicon.dmg`** and drag **Sable** into **Applications**.
-2. If macOS shows a Gatekeeper warning (until notarized with an Apple Developer ID), run once in Terminal:
-   ```zsh
-   xattr -cr /Applications/Sable.app && open /Applications/Sable.app
-   ```
-3. If Ollama or the local AI engine isn't installed yet on that Mac, click **"Set up automatically"** right inside Sable’s top banner — Sable installs & connects Ollama and the Apple Silicon engine for you in one click.
-4. Open **Library (`⌘6`)** and click **Download all** once to pull your local AI models.
+**Signed & Notarized by Apple** — opens cleanly on any Apple Silicon Mac with zero Gatekeeper warnings.
+
+1. Open **`Sable-2.4.0-AppleSilicon.dmg`** and drag **Sable** into **Applications**, then open **Sable**.
+2. If Ollama or the local AI engine isn't installed yet on that Mac, click **"Set up automatically"** right inside Sable’s top banner — Sable installs & connects Ollama and the Apple Silicon engine for you in one click.
+3. Open **Library (`⌘6`)** and click **Download all** once to pull your local AI models.
 
 > **Updating from an older version? Your AI models & history stay 100% intact.**
 > Updating only replaces `/Applications/Sable.app`. Your downloaded AI models (`~/.ollama/models` & `~/.cache/huggingface`) and all conversations, generated media, inspo boards, and Agent Vault data (`~/Library/Application Support/KORA`) live separately and are never deleted.
