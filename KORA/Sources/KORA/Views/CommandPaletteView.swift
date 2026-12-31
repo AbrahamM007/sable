@@ -46,6 +46,9 @@ struct CommandPaletteView: View {
             ActionItem(id: "flush.ram",     title: "Free Local Memory", subtitle: "Unload idle models from Mac memory", symbol: "arrow.triangle.2.circlepath", shortcut: "⇧⌘M") {
                 Task { await state.flushAllUnifiedMemory() }
             },
+            ActionItem(id: "open.walkthrough", title: "Sable Walkthrough & Guide", subtitle: "Step-by-step tour of Ask, Studio, Imagine, Motion & auto specs", symbol: "book.pages", shortcut: "") {
+                state.openWalkthrough()
+            },
             ActionItem(id: "replay.boot",   title: "Replay Opening Screen", subtitle: "View the Sable opening animation", symbol: "sun.max", shortcut: "") {
                 withAnimation(KORATheme.springCinema) {
                     state.showLaunchSequence = true

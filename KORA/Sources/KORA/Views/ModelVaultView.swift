@@ -3,6 +3,7 @@ import SwiftUI
 struct ModelVaultView: View {
     @Environment(AppState.self) private var state
     @State private var customTag: String = ""
+    @State private var showOtherSizes: Bool = false
 
     var body: some View {
         ScrollView {
@@ -124,62 +125,69 @@ struct ModelVaultView: View {
                         }
                     }
 
-                    // Curated M4 Upgrades
-                    Text("Recommended for your Mac")
-                        .font(KORATheme.serif(19, weight: .regular))
-                        .foregroundStyle(KORATheme.inkPrimary)
-                        .padding(.top, 8)
+                    // Hardware-Auto-Matched Recommendations
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("Auto-matched for your Mac")
+                                .font(KORATheme.serif(19, weight: .regular))
+                                .foregroundStyle(KORATheme.inkPrimary)
+                            Text(state.telemetry.hardwareTier.badgeTitle)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(KORATheme.oakDeep)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(KORATheme.tileOak))
+                        }
+                        Text(state.telemetry.hardwareTier.summaryNote)
+                            .font(.system(size: 12))
+                            .foregroundStyle(KORATheme.inkMuted)
+                    }
+                    .padding(.top, 8)
 
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                        ForEach(CuratedOllamaModel.catalog) { item in
-                            let installed = state.ollamaModels.contains { $0.name == item.tag }
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(item.name)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(KORATheme.inkPrimary)
-                                    Text(item.subtitle)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(KORATheme.inkSecondary)
-                                        .lineLimit(1)
-                                    HStack(spacing: 5) {
-                                        ForEach(item.capabilities, id: \.self) { cap in
-                                            Text(cap.capitalized)
-                                                .font(.system(size: 10, weight: .medium))
-                                                .foregroundStyle(KORATheme.oakDeep)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 2.5)
-                                                .background(Capsule().fill(KORATheme.tileOak.opacity(0.6)))
-                                        }
-                                        Text(String(format: "~%.1f GB", item.estGB))
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(KORATheme.inkMuted)
-                                    }
+                        ForEach(state.recommendedOllamaModelsForThisMac) { item in
+                            curatedModelCard(item: item, isAutoMatched: true)
+                        }
+                    }
+
+                    // Expandable Other Sizes (e.g., 2–4 GB compact models on big Macs, or 12B–32B models on smaller Macs)
+                    let others = state.otherCuratedOllamaModels
+                    if !others.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                withAnimation(KORATheme.springSnappy) {
+                                    showOtherSizes.toggle()
                                 }
-                                Spacer()
-                                if installed {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(KORATheme.statusEmerald)
-                                        Text("Installed")
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(KORATheme.statusEmerald)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: showOtherSizes ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(KORATheme.oakDeep)
+                                    Text(
+                                        state.telemetry.hardwareTier == .compact
+                                            ? "Larger models for 16–48 GB Macs (\(others.count))"
+                                            : "Other sizes — including 2–4 GB ultra-light models (\(others.count))"
+                                    )
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(KORATheme.inkSecondary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(KORATheme.plasterTint))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(KORATheme.hairline, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            if showOtherSizes {
+                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                                    ForEach(others) { item in
+                                        curatedModelCard(item: item, isAutoMatched: false)
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(KORATheme.tileSage.opacity(0.7)))
-                                } else {
-                                    Button("Install") {
-                                        state.pullOllamaModel(item.tag)
-                                    }
-                                    .buttonStyle(MonolithButtonStyle(prominent: false, compact: true))
-                                    .disabled(state.pullingModelId != nil)
                                 }
                             }
-                            .padding(16)
-                            .monolithCard(radius: 20, fill: KORATheme.graphite)
                         }
+                        .padding(.top, 4)
                     }
                 }
 
@@ -221,7 +229,7 @@ struct ModelVaultView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Circle().fill(KORATheme.statusEmerald).frame(width: 6, height: 6)
-                        Text("Your Mac")
+                        Text(state.telemetry.hardwareTier.badgeTitle)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(KORATheme.espresso)
                     }
@@ -233,7 +241,7 @@ struct ModelVaultView: View {
                         .font(KORATheme.serif(26, weight: .regular))
                         .foregroundStyle(KORATheme.espresso)
 
-                    Text("\(state.telemetry.cpuCores) cores · \(String(format: "%.0f GB", state.telemetry.totalMemoryGB)) unified memory · Smart handoff active")
+                    Text("\(state.telemetry.cpuCores) cores · \(String(format: "%.0f GB", state.telemetry.totalMemoryGB)) unified memory · Specs auto-detected")
                         .font(.system(size: 12.5))
                         .foregroundStyle(KORATheme.walnutDeep.opacity(0.85))
                 }
@@ -256,7 +264,7 @@ struct ModelVaultView: View {
                                     Text(
                                         state.isDownloadingAll
                                         ? "Downloading (\(state.downloadAllIndex)/\(state.downloadAllTotal))…"
-                                        : String(format: "Download all (%d · ~%.0f GB)", state.missingModelsCount, state.missingModelsEstGB)
+                                        : String(format: "Install matched pack (%d · ~%.0f GB)", state.missingModelsCount, state.missingModelsEstGB)
                                     )
                                 }
                             }
@@ -276,6 +284,11 @@ struct ModelVaultView: View {
                             .background(Capsule().fill(Color.white.opacity(0.88)))
                         }
 
+                        Button("Walkthrough") {
+                            state.openWalkthrough()
+                        }
+                        .buttonStyle(MonolithButtonStyle(prominent: false, compact: true))
+
                         Button("Refresh") {
                             Task { await state.refreshAllEngines() }
                         }
@@ -290,6 +303,74 @@ struct ModelVaultView: View {
             }
             .padding(24)
         }
+    }
+
+    private func curatedModelCard(item: CuratedOllamaModel, isAutoMatched: Bool) -> some View {
+        let installed = state.ollamaModels.contains { $0.name == item.tag }
+        let fitsThisMac = item.fits(totalMemoryGB: state.telemetry.totalMemoryGB)
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(item.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(KORATheme.inkPrimary)
+                    if isAutoMatched {
+                        Text("Best fit")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(KORATheme.statusEmerald)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(KORATheme.tileSage.opacity(0.8)))
+                    } else if !fitsThisMac {
+                        Text("\(Int(item.minRamGB)) GB+ Mac")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(KORATheme.thermalAmber)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(KORATheme.tileClay.opacity(0.75)))
+                    }
+                }
+                Text(item.subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(KORATheme.inkSecondary)
+                    .lineLimit(2)
+                HStack(spacing: 5) {
+                    ForEach(item.capabilities.prefix(2), id: \.self) { cap in
+                        Text(cap.capitalized)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(KORATheme.oakDeep)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(KORATheme.tileOak.opacity(0.6)))
+                    }
+                    Text(String(format: "~%.1f GB RAM", item.estRamGB))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(fitsThisMac ? KORATheme.inkMuted : KORATheme.thermalAmber)
+                }
+            }
+            Spacer()
+            if installed {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(KORATheme.statusEmerald)
+                    Text("Installed")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(KORATheme.statusEmerald)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(KORATheme.tileSage.opacity(0.7)))
+            } else {
+                Button("Install") {
+                    state.pullOllamaModel(item.tag)
+                }
+                .buttonStyle(MonolithButtonStyle(prominent: false, compact: true))
+                .disabled(state.pullingModelId != nil)
+            }
+        }
+        .padding(16)
+        .monolithCard(radius: 20, fill: KORATheme.graphite)
     }
 
     private func mediaModelRow(model: MediaModelInfo, kind: String) -> some View {
@@ -310,13 +391,21 @@ struct ModelVaultView: View {
                     Text(model.name)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(KORATheme.inkPrimary)
-                    if model.recommended {
+                    if model.recommended && (kind == "image" || state.telemetry.hardwareTier.recommendsVideoPack) {
                         Text("Recommended")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(KORATheme.oakDeep)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2.5)
                             .background(Capsule().fill(KORATheme.tileOak))
+                    }
+                    if kind == "video" && !state.telemetry.hardwareTier.recommendsVideoPack {
+                        Text("Best on 16 GB+")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(KORATheme.thermalAmber)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(KORATheme.tileClay.opacity(0.75)))
                     }
                     if model.loaded {
                         Text("In memory")

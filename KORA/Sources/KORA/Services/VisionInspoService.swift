@@ -30,14 +30,30 @@ enum VisionInspoService {
         "png", "jpg", "jpeg", "webp", "heic", "heif", "gif", "tiff", "tif", "bmp"
     ]
 
-    /// Find the best installed Ollama vision-capable model.
+    /// Find the best installed Ollama vision-capable model that fits this Mac's memory comfortably.
     static func bestVisionModel(from models: [OllamaModelInfo]) -> String? {
-        let priorities = [
-            "qwen2.5vl", "qwen3-vl", "qwen2-vl", "qwen2.5-vl",
-            "gemma3:12b", "gemma3:27b", "gemma3:4b", "gemma3",
-            "llama3.2-vision", "pixtral", "minicpm-v", "llava",
-            "bakllava", "moondream", "granite3.2-vision", "mistral-small3.1"
-        ]
+        let totalGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+        let tier = HardwareTier.detect(totalMemoryGB: totalGB)
+        let priorities: [String]
+        switch tier {
+        case .compact:
+            priorities = [
+                "qwen2.5vl:3b", "gemma3:4b", "moondream", "minicpm-v",
+                "qwen2.5vl", "gemma3", "llama3.2-vision", "llava"
+            ]
+        case .balanced:
+            priorities = [
+                "qwen2.5vl:7b", "qwen2.5vl:3b", "gemma3:4b", "qwen2.5vl", "qwen3-vl",
+                "llama3.2-vision", "gemma3:12b", "gemma3", "minicpm-v", "llava", "moondream"
+            ]
+        case .studio, .pro:
+            priorities = [
+                "qwen2.5vl:7b", "qwen2.5vl", "qwen3-vl", "qwen2-vl", "qwen2.5-vl",
+                "gemma3:27b", "gemma3:12b", "gemma3:4b", "gemma3",
+                "llama3.2-vision", "pixtral", "minicpm-v", "llava",
+                "bakllava", "moondream", "granite3.2-vision", "mistral-small3.1"
+            ]
+        }
         for pref in priorities {
             if let hit = models.first(where: {
                 let lower = $0.name.lowercased()

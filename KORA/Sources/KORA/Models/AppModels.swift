@@ -504,22 +504,274 @@ struct MediaModelInfo: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+enum HardwareTier: String, CaseIterable, Codable, Hashable, Sendable {
+    case compact   // 8–12 GB unified memory (e.g. 8 GB MacBook Air/Pro)
+    case balanced  // 13–20 GB unified memory (e.g. 16 GB / 18 GB Mac)
+    case studio    // 21–36 GB unified memory (e.g. 24 GB / 32 GB / 36 GB Mac)
+    case pro       // 37 GB+ unified memory (e.g. 48 GB / 64 GB / 128 GB Mac Studio/Max)
+
+    static func detect(totalMemoryGB: Double) -> HardwareTier {
+        if totalMemoryGB <= 12.5 { return .compact }
+        if totalMemoryGB <= 20.5 { return .balanced }
+        if totalMemoryGB <= 37.0 { return .studio }
+        return .pro
+    }
+
+    var badgeTitle: String {
+        switch self {
+        case .compact:  return "Compact · 8 GB Optimized"
+        case .balanced: return "Balanced · 16 GB Class"
+        case .studio:   return "Studio · 24 GB+ Class"
+        case .pro:      return "Max Studio · 48 GB+ Class"
+        }
+    }
+
+    var summaryNote: String {
+        switch self {
+        case .compact:
+            return "Auto-tuned for 8 GB MacBooks — picks crisp 2–4 GB RAM models so everything stays fast and responsive."
+        case .balanced:
+            return "Auto-tuned for 16 GB Apple Silicon — blends fast 3–5 GB models with capable 7–8B reasoning and vision."
+        case .studio:
+            return "Auto-tuned for 24 GB+ Apple Silicon — unlocks deep 12B–14B reasoning, vision, image & video creation."
+        case .pro:
+            return "Auto-tuned for 48 GB+ Apple Silicon — unlocks frontier 27B–32B local models alongside full studio media."
+        }
+    }
+
+    /// Maximum comfortable active model weight size (in GB) before heavy swap pressure.
+    var maxComfortableModelGB: Double {
+        switch self {
+        case .compact:  return 4.2
+        case .balanced: return 8.5
+        case .studio:   return 14.0
+        case .pro:      return 28.0
+        }
+    }
+
+    var defaultImageResolution: Int {
+        switch self {
+        case .compact: return 768
+        default:       return 1024
+        }
+    }
+
+    var recommendsVideoPack: Bool {
+        self != .compact
+    }
+}
+
 struct CuratedOllamaModel: Identifiable, Sendable {
     let id: String
     let name: String
     let tag: String
     let subtitle: String
     let estGB: Double
+    let estRamGB: Double
+    let minRamGB: Double
     let capabilities: [String]
+    let recommendedFor: Set<HardwareTier>
+
+    func fits(totalMemoryGB: Double) -> Bool {
+        totalMemoryGB + 0.5 >= minRamGB
+    }
+
+    func isRecommended(for tier: HardwareTier) -> Bool {
+        recommendedFor.contains(tier)
+    }
+
+    static func recommendedCatalog(for tier: HardwareTier) -> [CuratedOllamaModel] {
+        catalog.filter { $0.recommendedFor.contains(tier) }
+    }
+
+    static func otherCatalog(for tier: HardwareTier) -> [CuratedOllamaModel] {
+        catalog.filter { !$0.recommendedFor.contains(tier) }
+    }
 
     static let catalog: [CuratedOllamaModel] = [
-        CuratedOllamaModel(id: "qwen3:8b", name: "Qwen 3 · 8B", tag: "qwen3:8b", subtitle: "Balanced reasoning, everyday answers & local tool execution", estGB: 5.2, capabilities: ["REASONING", "EXECUTION", "GENERAL"]),
-        CuratedOllamaModel(id: "qwen3:14b", name: "Qwen 3 · 14B", tag: "qwen3:14b", subtitle: "Deep frontier reasoning & complex execution for 24 GB M4", estGB: 9.3, capabilities: ["DEEP REASONING", "EXECUTION", "CODE"]),
-        CuratedOllamaModel(id: "qwen2.5-coder:7b", name: "Qwen 2.5 Coder · 7B", tag: "qwen2.5-coder:7b", subtitle: "Fast dedicated coding, debugging & software architecture", estGB: 4.7, capabilities: ["CODE", "INSTANT"]),
-        CuratedOllamaModel(id: "llama3.1:8b", name: "Llama 3.1 · 8B", tag: "llama3.1:8b", subtitle: "Ultra-fast natural conversation & instant everyday replies", estGB: 4.9, capabilities: ["INSTANT", "CHAT"]),
-        CuratedOllamaModel(id: "gemma3:12b", name: "Gemma 3 · 12B", tag: "gemma3:12b", subtitle: "Editorial writing, creative nuance & multimodal vision", estGB: 8.1, capabilities: ["WRITING", "VISION"]),
-        CuratedOllamaModel(id: "qwen2.5vl:7b", name: "Qwen 2.5 VL · 7B", tag: "qwen2.5vl:7b", subtitle: "Sharp photo analysis, OCR & screenshot understanding", estGB: 6.0, capabilities: ["VISION", "OCR"]),
-        CuratedOllamaModel(id: "deepseek-r1:8b", name: "DeepSeek-R1 · 8B", tag: "deepseek-r1:8b", subtitle: "Pure chain-of-thought math, proofs & analytical logic", estGB: 4.9, capabilities: ["MATH", "DEEP REASONING"]),
+        // MARK: Compact 2–4 GB RAM Models (Ideal for 8 GB MacBooks & ultra-fast everyday work)
+        CuratedOllamaModel(
+            id: "qwen3:4b",
+            name: "Qwen 3 · 4B",
+            tag: "qwen3:4b",
+            subtitle: "Best all-around brain for 8 GB Macs — smart reasoning, tools & Studio",
+            estGB: 2.6,
+            estRamGB: 3.1,
+            minRamGB: 8,
+            capabilities: ["REASONING", "STUDIO", "8 GB FIT"],
+            recommendedFor: [.compact]
+        ),
+        CuratedOllamaModel(
+            id: "llama3.2:3b",
+            name: "Llama 3.2 · 3B",
+            tag: "llama3.2:3b",
+            subtitle: "Featherweight instant replies & everyday chat using ~2.4 GB RAM",
+            estGB: 2.0,
+            estRamGB: 2.4,
+            minRamGB: 8,
+            capabilities: ["INSTANT", "CHAT", "8 GB FIT"],
+            recommendedFor: [.compact]
+        ),
+        CuratedOllamaModel(
+            id: "qwen2.5-coder:3b",
+            name: "Qwen 2.5 Coder · 3B",
+            tag: "qwen2.5-coder:3b",
+            subtitle: "Snappy coding, scripts & debugging in ~2.3 GB RAM",
+            estGB: 1.9,
+            estRamGB: 2.3,
+            minRamGB: 8,
+            capabilities: ["CODE", "INSTANT", "8 GB FIT"],
+            recommendedFor: [.compact]
+        ),
+        CuratedOllamaModel(
+            id: "gemma3:4b",
+            name: "Gemma 3 · 4B",
+            tag: "gemma3:4b",
+            subtitle: "Warm editorial writing, ideas & built-in image understanding (~3.8 GB RAM)",
+            estGB: 3.3,
+            estRamGB: 3.8,
+            minRamGB: 8,
+            capabilities: ["WRITING", "VISION", "8 GB FIT"],
+            recommendedFor: [.compact, .balanced]
+        ),
+        CuratedOllamaModel(
+            id: "qwen2.5vl:3b",
+            name: "Qwen 2.5 VL · 3B",
+            tag: "qwen2.5vl:3b",
+            subtitle: "Compact photo analysis, OCR & inspo moodboard reading (~3.7 GB RAM)",
+            estGB: 3.2,
+            estRamGB: 3.7,
+            minRamGB: 8,
+            capabilities: ["VISION", "OCR", "8 GB FIT"],
+            recommendedFor: [.compact]
+        ),
+        CuratedOllamaModel(
+            id: "deepseek-r1:1.5b",
+            name: "DeepSeek-R1 · 1.5B",
+            tag: "deepseek-r1:1.5b",
+            subtitle: "Ultra-light step-by-step math & logic in under 2 GB RAM",
+            estGB: 1.1,
+            estRamGB: 1.8,
+            minRamGB: 8,
+            capabilities: ["MATH", "LIGHTWEIGHT", "8 GB FIT"],
+            recommendedFor: [.compact]
+        ),
+        CuratedOllamaModel(
+            id: "phi4-mini",
+            name: "Phi-4 Mini · 3.8B",
+            tag: "phi4-mini",
+            subtitle: "Compact STEM reasoning & structured summaries in ~3.0 GB RAM",
+            estGB: 2.5,
+            estRamGB: 3.0,
+            minRamGB: 8,
+            capabilities: ["LOGIC", "COMPACT", "8 GB FIT"],
+            recommendedFor: []
+        ),
+
+        // MARK: Balanced 5–6 GB Models (Ideal for 16 GB+ Macs)
+        CuratedOllamaModel(
+            id: "qwen3:8b",
+            name: "Qwen 3 · 8B",
+            tag: "qwen3:8b",
+            subtitle: "Balanced reasoning, everyday answers & local tool execution",
+            estGB: 5.2,
+            estRamGB: 6.2,
+            minRamGB: 16,
+            capabilities: ["REASONING", "EXECUTION", "GENERAL"],
+            recommendedFor: [.balanced, .studio, .pro]
+        ),
+        CuratedOllamaModel(
+            id: "qwen2.5-coder:7b",
+            name: "Qwen 2.5 Coder · 7B",
+            tag: "qwen2.5-coder:7b",
+            subtitle: "Fast dedicated coding, debugging & software architecture",
+            estGB: 4.7,
+            estRamGB: 5.6,
+            minRamGB: 16,
+            capabilities: ["CODE", "INSTANT"],
+            recommendedFor: [.balanced, .studio, .pro]
+        ),
+        CuratedOllamaModel(
+            id: "llama3.1:8b",
+            name: "Llama 3.1 · 8B",
+            tag: "llama3.1:8b",
+            subtitle: "Ultra-fast natural conversation & instant everyday replies",
+            estGB: 4.9,
+            estRamGB: 5.8,
+            minRamGB: 16,
+            capabilities: ["INSTANT", "CHAT"],
+            recommendedFor: [.balanced, .studio, .pro]
+        ),
+        CuratedOllamaModel(
+            id: "qwen2.5vl:7b",
+            name: "Qwen 2.5 VL · 7B",
+            tag: "qwen2.5vl:7b",
+            subtitle: "Sharp photo analysis, OCR & screenshot understanding",
+            estGB: 6.0,
+            estRamGB: 7.0,
+            minRamGB: 16,
+            capabilities: ["VISION", "OCR"],
+            recommendedFor: [.balanced, .studio, .pro]
+        ),
+        CuratedOllamaModel(
+            id: "deepseek-r1:8b",
+            name: "DeepSeek-R1 · 8B",
+            tag: "deepseek-r1:8b",
+            subtitle: "Pure chain-of-thought math, proofs & analytical logic",
+            estGB: 4.9,
+            estRamGB: 5.8,
+            minRamGB: 16,
+            capabilities: ["MATH", "DEEP REASONING"],
+            recommendedFor: [.balanced, .studio, .pro]
+        ),
+
+        // MARK: Studio 24 GB+ Models
+        CuratedOllamaModel(
+            id: "qwen3:14b",
+            name: "Qwen 3 · 14B",
+            tag: "qwen3:14b",
+            subtitle: "Deep frontier reasoning & complex Studio teams for 24 GB+ Macs",
+            estGB: 9.3,
+            estRamGB: 11.0,
+            minRamGB: 24,
+            capabilities: ["DEEP REASONING", "EXECUTION", "CODE"],
+            recommendedFor: [.studio, .pro]
+        ),
+        CuratedOllamaModel(
+            id: "gemma3:12b",
+            name: "Gemma 3 · 12B",
+            tag: "gemma3:12b",
+            subtitle: "Editorial writing, creative nuance & multimodal vision for 24 GB+ Macs",
+            estGB: 8.1,
+            estRamGB: 9.8,
+            minRamGB: 24,
+            capabilities: ["WRITING", "VISION"],
+            recommendedFor: [.studio, .pro]
+        ),
+
+        // MARK: Max Studio 48 GB+ Models
+        CuratedOllamaModel(
+            id: "qwen3:32b",
+            name: "Qwen 3 · 32B",
+            tag: "qwen3:32b",
+            subtitle: "Flagship local reasoning & coding powerhouse for 48 GB+ Macs",
+            estGB: 20.2,
+            estRamGB: 23.0,
+            minRamGB: 48,
+            capabilities: ["FLAGSHIP", "DEEP REASONING", "CODE"],
+            recommendedFor: [.pro]
+        ),
+        CuratedOllamaModel(
+            id: "gemma3:27b",
+            name: "Gemma 3 · 27B",
+            tag: "gemma3:27b",
+            subtitle: "Studio-grade editorial writing & vision for 48 GB+ Macs",
+            estGB: 17.4,
+            estRamGB: 20.0,
+            minRamGB: 48,
+            capabilities: ["WRITING", "VISION", "FLAGSHIP"],
+            recommendedFor: [.pro]
+        ),
     ]
 }
 
@@ -529,6 +781,10 @@ struct SystemSnapshot: Sendable {
     var totalMemoryGB: Double = 24.0
     var usedMemoryGB: Double = 8.0
     var thermalState: String = "NOMINAL"
+
+    var hardwareTier: HardwareTier {
+        HardwareTier.detect(totalMemoryGB: totalMemoryGB)
+    }
 }
 
 // MARK: - Local Codex & Live Browser Operator Models

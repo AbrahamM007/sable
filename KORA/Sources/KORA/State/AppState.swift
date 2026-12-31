@@ -10,7 +10,23 @@ final class AppState {
     var showLaunchSequence: Bool = true
     var activeStudio: KORAStudio = .chat
     var showCommandPalette: Bool = false
+    var showWalkthrough: Bool = false
     var toastMessage: String? = nil
+
+    private static let walkthroughSeenKey = "sable.hasSeenWalkthrough.v25"
+
+    func markWalkthroughCompleted() {
+        UserDefaults.standard.set(true, forKey: Self.walkthroughSeenKey)
+        withAnimation(KORATheme.springFluid) {
+            showWalkthrough = false
+        }
+    }
+
+    func openWalkthrough() {
+        withAnimation(KORATheme.springFluid) {
+            showWalkthrough = true
+        }
+    }
 
     // MARK: - Hardware & Engine Telemetry
     var telemetry: SystemSnapshot = SystemTelemetry.snapshot()
@@ -257,28 +273,32 @@ final class AppState {
     // MARK: - Boot Sequence & Engine Discovery
     func runBootSequence() async {
         telemetry = SystemTelemetry.snapshot()
+        let tier = telemetry.hardwareTier
         let memStr = String(format: "%.0f GB UNIFIED", telemetry.totalMemoryGB)
-        bootChecks[0] = ("SILICON", "\(telemetry.chipName.uppercased()) · \(memStr)", true)
+        bootChecks[0] = ("SILICON", "\(telemetry.chipName.uppercased()) · \(memStr) · \(tier.badgeTitle.uppercased())", true)
+
+        // Auto-tune default image canvas resolution for 8 GB MacBooks on fresh installs
+        if tier == .compact && generatedImages.isEmpty && imageWidth == 1024 && imageHeight == 1024 {
+            imageWidth = tier.defaultImageResolution
+            imageHeight = tier.defaultImageResolution
+        }
 
         try? await Task.sleep(for: .milliseconds(220))
         let ollamaReady = await OllamaClient.shared.ensureDaemonRunning()
         ollamaOnline = ollamaReady
         if ollamaReady, let models = try? await OllamaClient.shared.listModels() {
             ollamaModels = models
+            let bestDefault = pickBestDefaultModel(from: models)
             if !models.contains(where: { $0.name == selectedChatModel }) {
-                if let qwen3 = models.first(where: { $0.name.contains("qwen3") }) {
-                    selectedChatModel = qwen3.name
-                } else if let first = models.first {
-                    selectedChatModel = first.name
-                }
+                selectedChatModel = bestDefault
             }
             for i in agents.indices {
                 if !models.contains(where: { $0.name == agents[i].modelName }) {
-                    agents[i].modelName = selectedChatModel
+                    agents[i].modelName = bestDefault
                 }
             }
             if !models.contains(where: { $0.name == codexModelName }) {
-                codexModelName = selectedChatModel
+                codexModelName = bestDefault
             }
             bootChecks[1] = ("LLM CORE", "OLLAMA READY · \(models.count) LOCAL MODELS", true)
         } else {
@@ -301,7 +321,40 @@ final class AppState {
         try? await Task.sleep(for: .milliseconds(650))
         withAnimation(KORATheme.springCinema) {
             showLaunchSequence = false
+            if !UserDefaults.standard.bool(forKey: Self.walkthroughSeenKey) {
+                showWalkthrough = true
+            }
         }
+    }
+
+    /// Picks the strongest installed Ollama model that fits comfortably within this Mac's detected RAM tier.
+    func pickBestDefaultModel(from models: [OllamaModelInfo]) -> String {
+        let chatPool = models.filter { m in
+            let l = m.name.lowercased()
+            return !l.contains("embed") && !l.contains("rerank") && !l.hasSuffix("-base") && !l.contains("-base:")
+        }
+        guard !chatPool.isEmpty else { return selectedChatModel }
+        let tier = telemetry.hardwareTier
+        let comfortable = chatPool.filter { $0.sizeGB <= tier.maxComfortableModelGB + 0.4 }
+        let pool = comfortable.isEmpty ? chatPool : comfortable
+
+        let prefs: [String]
+        switch tier {
+        case .compact:
+            prefs = ["qwen3:4b", "llama3.2:3b", "gemma3:4b", "phi4-mini", "qwen2.5-coder:3b", "qwen3:1.7b", "deepseek-r1:1.5b", "qwen3:8b", "llama3.1:8b"]
+        case .balanced:
+            prefs = ["qwen3:8b", "llama3.1:8b", "qwen2.5-coder:7b", "gemma3:4b", "qwen3:4b", "deepseek-r1:8b", "llama3.2:3b"]
+        case .studio:
+            prefs = ["qwen3:14b", "qwen3:8b", "gemma3:12b", "qwen2.5-coder:7b", "llama3.1:8b", "qwen3:4b"]
+        case .pro:
+            prefs = ["qwen3:32b", "qwen3:14b", "gemma3:27b", "qwen3:8b", "gemma3:12b", "llama3.1:8b"]
+        }
+        for pref in prefs {
+            if let hit = pool.first(where: { $0.name.lowercased().hasPrefix(pref) || $0.name.lowercased().contains(pref) }) {
+                return hit.name
+            }
+        }
+        return pool[0].name
     }
 
     func ensureOllamaConnected() async -> Bool {
@@ -976,7 +1029,7 @@ final class AppState {
         }
     }
 
-    // MARK: - Intelligent Local Multi-Model Auto-Router
+    // MARK: - Intelligent Hardware-Aware Local Multi-Model Auto-Router
     var chatCapableModels: [OllamaModelInfo] {
         ollamaModels.filter { m in
             let lower = m.name.lowercased()
@@ -987,16 +1040,26 @@ final class AppState {
         }
     }
 
+    /// Pool filtered to models that fit comfortably in this Mac's RAM (falls back to all chat models if none are small enough).
+    private var hardwareFittedChatPool: [OllamaModelInfo] {
+        let all = chatCapableModels
+        let limit = telemetry.hardwareTier.maxComfortableModelGB + 0.5
+        let fitted = all.filter { $0.sizeGB <= limit }
+        return fitted.isEmpty ? all : fitted
+    }
+
     func routeBestLocalModel(
         for prompt: String,
         attachments: [ChatAttachment],
         imagePaths: [String],
         mode: ChatResponseMode
     ) -> (model: String, reason: String) {
-        let pool = chatCapableModels
+        let pool = hardwareFittedChatPool
         guard !pool.isEmpty else {
             return (selectedChatModel, mode == .instant ? "Fast reply" : "Deep reasoning")
         }
+
+        let tier = telemetry.hardwareTier
 
         func firstMatch(_ prefixes: [String]) -> String? {
             for pref in prefixes {
@@ -1012,9 +1075,12 @@ final class AppState {
         let hasCodeFiles = attachments.contains { $0.kind == .code }
         let hasPDF = attachments.contains { $0.kind == .pdf }
 
-        // 1. Vision / Photo / Screenshot Analysis
+        // 1. Vision / Photo / Screenshot Analysis (hardware-tiered)
         if hasImages {
-            if let v = firstMatch(["qwen2.5vl", "qwen2-vl", "gemma3:12b", "gemma3", "llama3.2-vision", "llava", "minicpm-v"]) {
+            let visionPrefs: [String] = tier == .compact
+                ? ["qwen2.5vl:3b", "gemma3:4b", "moondream", "minicpm-v", "qwen2.5vl", "gemma3", "llama3.2-vision", "llava"]
+                : ["qwen2.5vl:7b", "qwen2.5vl", "qwen2-vl", "gemma3:27b", "gemma3:12b", "gemma3:4b", "gemma3", "llama3.2-vision", "llava", "minicpm-v"]
+            if let v = firstMatch(visionPrefs) {
                 return (v, "Vision")
             }
         }
@@ -1046,49 +1112,90 @@ final class AppState {
         ]
         let isWriting = writingHints.contains { lower.contains($0) }
 
+        // Compact 8 GB MacBook routing (2–4 GB RAM models prioritized for smooth zero-swap speed)
+        if tier == .compact {
+            switch mode {
+            case .instant:
+                if isCoding {
+                    let m = firstMatch(["qwen2.5-coder:3b", "qwen2.5-coder", "qwen3:4b", "llama3.2:3b", "phi4-mini"]) ?? pool[0].name
+                    return (m, "Fast code")
+                }
+                if isWriting {
+                    let m = firstMatch(["gemma3:4b", "llama3.2:3b", "qwen3:4b", "phi4-mini"]) ?? pool[0].name
+                    return (m, "Writing & ideas")
+                }
+                if isMathOrAnalysis {
+                    let m = firstMatch(["qwen3:4b", "phi4-mini", "deepseek-r1:1.5b", "llama3.2:3b"]) ?? pool[0].name
+                    return (m, "Quick analysis")
+                }
+                let m = firstMatch(["llama3.2:3b", "qwen3:4b", "gemma3:4b", "phi4-mini", "qwen2.5"]) ?? pool[0].name
+                return (m, "Fast reply")
+
+            case .highReasoning:
+                if needsExecution {
+                    let m = firstMatch(["qwen3:4b", "qwen2.5-coder:3b", "llama3.2:3b", "phi4-mini"]) ?? pool[0].name
+                    return (m, "Reasoning & tools")
+                }
+                if isCoding {
+                    let m = firstMatch(["qwen3:4b", "qwen2.5-coder:3b", "phi4-mini", "deepseek-r1:1.5b"]) ?? pool[0].name
+                    return (m, "Deep code")
+                }
+                if isMathOrAnalysis {
+                    let m = firstMatch(["qwen3:4b", "deepseek-r1:1.5b", "phi4-mini", "gemma3:4b"]) ?? pool[0].name
+                    return (m, "Deep analysis")
+                }
+                if isWriting {
+                    let m = firstMatch(["gemma3:4b", "qwen3:4b", "llama3.2:3b"]) ?? pool[0].name
+                    return (m, "Deep writing")
+                }
+                let m = firstMatch(["qwen3:4b", "deepseek-r1:1.5b", "phi4-mini", "gemma3:4b", "llama3.2:3b"]) ?? pool[0].name
+                return (m, "Deep reasoning")
+            }
+        }
+
+        // 16 GB / 24 GB / 48 GB+ routing (with compact fallbacks if user only installed light models)
         switch mode {
         case .instant:
             if isCoding {
-                let m = firstMatch(["qwen2.5-coder:7b", "qwen2.5-coder", "deepseek-coder", "codellama", "qwen3:8b", "llama3.1:8b", "gemma3:12b"]) ?? pool[0].name
+                let m = firstMatch(["qwen2.5-coder:7b", "qwen2.5-coder:3b", "qwen2.5-coder", "deepseek-coder", "codellama", "qwen3:8b", "qwen3:4b", "llama3.1:8b", "gemma3:12b"]) ?? pool[0].name
                 return (m, "Fast code")
             }
             if isWriting {
-                let m = firstMatch(["gemma3:12b", "gemma3", "llama3.1:8b", "llama3.2", "qwen3:8b"]) ?? pool[0].name
+                let m = firstMatch(["gemma3:12b", "gemma3:4b", "gemma3", "llama3.1:8b", "llama3.2:3b", "llama3.2", "qwen3:8b", "qwen3:4b"]) ?? pool[0].name
                 return (m, "Writing & ideas")
             }
             if isMathOrAnalysis {
-                let m = firstMatch(["qwen3:8b", "llama3.1:8b", "gemma3:12b", "qwen3:14b"]) ?? pool[0].name
+                let m = firstMatch(["qwen3:8b", "qwen3:4b", "llama3.1:8b", "gemma3:12b", "qwen3:14b", "phi4-mini"]) ?? pool[0].name
                 return (m, "Quick analysis")
             }
-            let m = firstMatch(["llama3.1:8b", "llama3.2", "qwen3:8b", "gemma3:12b", "qwen2.5"]) ?? pool[0].name
+            let m = firstMatch(["llama3.1:8b", "llama3.2:3b", "llama3.2", "qwen3:8b", "qwen3:4b", "gemma3:12b", "gemma3:4b", "qwen2.5"]) ?? pool[0].name
             return (m, "Fast reply")
 
         case .highReasoning:
             if needsExecution {
-                // Prefer strongest tool-calling reasoning models
-                let m = firstMatch(["qwen3:14b", "qwen3:8b", "qwen3", "qwen2.5-coder:7b", "llama3.1:8b"]) ?? pool[0].name
+                let m = firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "qwen3:4b", "qwen3", "qwen2.5-coder:7b", "qwen2.5-coder:3b", "llama3.1:8b", "llama3.2:3b"]) ?? pool[0].name
                 return (m, "Reasoning & tools")
             }
             if isCoding {
-                let m = firstMatch(["qwen3:14b", "qwen3:8b", "qwen2.5-coder:7b", "deepseek-r1:8b", "gemma3:12b"]) ?? pool[0].name
+                let m = firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "qwen2.5-coder:7b", "qwen3:4b", "qwen2.5-coder:3b", "deepseek-r1:8b", "gemma3:12b"]) ?? pool[0].name
                 return (m, "Deep code")
             }
             if isMathOrAnalysis {
-                let m = firstMatch(["qwen3:14b", "deepseek-r1:8b", "deepseek-r1", "qwen3:8b", "gemma3:12b"]) ?? pool[0].name
+                let m = firstMatch(["qwen3:32b", "qwen3:14b", "deepseek-r1:8b", "deepseek-r1", "qwen3:8b", "qwen3:4b", "gemma3:12b", "phi4-mini"]) ?? pool[0].name
                 return (m, "Deep analysis")
             }
             if isWriting {
-                let m = firstMatch(["qwen3:14b", "gemma3:12b", "qwen3:8b", "llama3.1:8b"]) ?? pool[0].name
+                let m = firstMatch(["gemma3:27b", "qwen3:32b", "qwen3:14b", "gemma3:12b", "qwen3:8b", "gemma3:4b", "qwen3:4b", "llama3.1:8b"]) ?? pool[0].name
                 return (m, "Deep writing")
             }
-            let m = firstMatch(["qwen3:14b", "qwen3:8b", "deepseek-r1:8b", "gemma3:12b", "llama3.1:8b"]) ?? pool[0].name
+            let m = firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "deepseek-r1:8b", "gemma3:27b", "gemma3:12b", "qwen3:4b", "llama3.1:8b", "llama3.2:3b"]) ?? pool[0].name
             return (m, "Deep reasoning")
         }
     }
 
-    /// Silently chooses the strongest local model for Studio (Team or Solo) based on mission domain & tool-calling reliability.
+    /// Silently chooses the strongest hardware-fitted local model for Studio (Team or Solo).
     func routeBestStudioModel(for prompt: String, inspoPaths: [String], mode: CodexExecutionMode) -> String {
-        let pool = chatCapableModels
+        let pool = hardwareFittedChatPool
         guard !pool.isEmpty else { return codexModelName }
 
         func firstMatch(_ prefixes: [String]) -> String? {
@@ -1104,17 +1211,26 @@ final class AppState {
         let isCoding = ["code", "swift", "python", "html", "css", "js", "ts", "react", "script", "bug", "debug", "refactor", "app", "website", "benchmark", "api"].contains { lower.contains($0) }
         let isDesignOrCreative = !inspoPaths.isEmpty || ["design", "layout", "ui", "editorial", "brand", "aesthetic", "poster", "report", "visual", "moodboard", "inspo"].contains { lower.contains($0) }
 
+        if telemetry.hardwareTier == .compact {
+            if isCoding {
+                return firstMatch(["qwen3:4b", "qwen2.5-coder:3b", "phi4-mini", "llama3.2:3b"]) ?? pool[0].name
+            }
+            if isDesignOrCreative {
+                return firstMatch(["qwen3:4b", "gemma3:4b", "llama3.2:3b"]) ?? pool[0].name
+            }
+            return firstMatch(["qwen3:4b", "llama3.2:3b", "gemma3:4b", "phi4-mini"]) ?? pool[0].name
+        }
+
         if mode == .team {
-            // Team orchestration & specialist tool calling needs the strongest JSON + tool-calling reasoning model
-            return firstMatch(["qwen3:14b", "qwen3:8b", "qwen3", "qwen2.5-coder:7b", "llama3.1:8b", "gemma3:12b"]) ?? pool[0].name
+            return firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "qwen3:4b", "qwen3", "qwen2.5-coder:7b", "llama3.1:8b", "gemma3:12b"]) ?? pool[0].name
         }
         if isCoding {
-            return firstMatch(["qwen3:14b", "qwen2.5-coder:7b", "qwen3:8b", "qwen3", "llama3.1:8b"]) ?? pool[0].name
+            return firstMatch(["qwen3:32b", "qwen3:14b", "qwen2.5-coder:7b", "qwen3:8b", "qwen3:4b", "qwen2.5-coder:3b", "qwen3", "llama3.1:8b"]) ?? pool[0].name
         }
         if isDesignOrCreative {
-            return firstMatch(["qwen3:14b", "qwen3:8b", "gemma3:12b", "llama3.1:8b"]) ?? pool[0].name
+            return firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "gemma3:27b", "gemma3:12b", "gemma3:4b", "qwen3:4b", "llama3.1:8b"]) ?? pool[0].name
         }
-        return firstMatch(["qwen3:14b", "qwen3:8b", "llama3.1:8b", "gemma3:12b"]) ?? pool[0].name
+        return firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "qwen3:4b", "llama3.1:8b", "gemma3:12b", "llama3.2:3b"]) ?? pool[0].name
     }
 
     /// Silently chooses the best local image engine for the prompt & inspo references.
@@ -1158,9 +1274,9 @@ final class AppState {
         return "wan2.1-t2v-1.3b"
     }
 
-    /// Silently chooses the best local tool-using model for a Helper run.
+    /// Silently chooses the best hardware-fitted local tool-using model for a Helper run.
     func routeBestHelperModel(for goal: String, agent: AgentProfile) -> String {
-        let pool = chatCapableModels
+        let pool = hardwareFittedChatPool
         guard !pool.isEmpty else { return selectedChatModel }
 
         func firstMatch(_ prefixes: [String]) -> String? {
@@ -1173,10 +1289,16 @@ final class AppState {
         }
 
         let lower = (goal + " " + agent.role).lowercased()
-        if lower.contains("code") || lower.contains("script") || lower.contains("architect") || lower.contains("python") || lower.contains("swift") {
-            return firstMatch(["qwen3:14b", "qwen3:8b", "qwen2.5-coder:7b", "llama3.1:8b"]) ?? pool[0].name
+        if telemetry.hardwareTier == .compact {
+            if lower.contains("code") || lower.contains("script") || lower.contains("architect") || lower.contains("python") || lower.contains("swift") {
+                return firstMatch(["qwen3:4b", "qwen2.5-coder:3b", "phi4-mini", "llama3.2:3b"]) ?? pool[0].name
+            }
+            return firstMatch(["qwen3:4b", "llama3.2:3b", "gemma3:4b", "phi4-mini"]) ?? pool[0].name
         }
-        return firstMatch(["qwen3:14b", "qwen3:8b", "llama3.1:8b", "gemma3:12b"]) ?? pool[0].name
+        if lower.contains("code") || lower.contains("script") || lower.contains("architect") || lower.contains("python") || lower.contains("swift") {
+            return firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "qwen2.5-coder:7b", "qwen3:4b", "qwen2.5-coder:3b", "llama3.1:8b"]) ?? pool[0].name
+        }
+        return firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "qwen3:4b", "llama3.1:8b", "gemma3:12b", "llama3.2:3b"]) ?? pool[0].name
     }
 
     private static let autonomousDisplayDirective = """
@@ -3088,19 +3210,36 @@ final class AppState {
         persistVault()
     }
 
-    // MARK: - Model Vault Downloads
+    // MARK: - Model Vault Downloads (Auto-Matched to This Mac's Specs)
+    var recommendedOllamaModelsForThisMac: [CuratedOllamaModel] {
+        CuratedOllamaModel.recommendedCatalog(for: telemetry.hardwareTier)
+    }
+
+    var otherCuratedOllamaModels: [CuratedOllamaModel] {
+        CuratedOllamaModel.otherCatalog(for: telemetry.hardwareTier)
+    }
+
     var missingCuratedOllamaModels: [CuratedOllamaModel] {
-        CuratedOllamaModel.catalog.filter { item in
+        recommendedOllamaModelsForThisMac.filter { item in
             !ollamaModels.contains { $0.name == item.tag }
         }
     }
 
     var missingImageModels: [MediaModelInfo] {
-        imageModels.filter { !$0.installed }
+        let tier = telemetry.hardwareTier
+        return imageModels.filter { model in
+            guard !model.installed else { return false }
+            if tier == .compact {
+                // On 8 GB Macs, only include the primary lightweight image engine in the auto pack
+                return model.recommended || model.id == "flux2-klein-4b"
+            }
+            return true
+        }
     }
 
     var missingVideoModels: [MediaModelInfo] {
-        videoModels.filter { !$0.installed }
+        guard telemetry.hardwareTier.recommendsVideoPack else { return [] }
+        return videoModels.filter { !$0.installed }
     }
 
     var missingModelsCount: Int {

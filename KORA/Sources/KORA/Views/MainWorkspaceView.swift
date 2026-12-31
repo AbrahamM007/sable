@@ -56,6 +56,13 @@ struct MainWorkspaceView: View {
                     .zIndex(50)
             }
 
+            // Interactive Editorial Sable Walkthrough Overlay
+            if state.showWalkthrough {
+                WalkthroughSheetView()
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                    .zIndex(55)
+            }
+
             // Mercer-Street-Style Deep Espresso Floating Toast / Status Pill
             if let toast = state.toastMessage {
                 VStack {
@@ -150,6 +157,20 @@ struct MainWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .help("New conversation (⌘N)")
+
+                Button {
+                    state.openWalkthrough()
+                } label: {
+                    Image(systemName: "questionmark")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(KORATheme.inkPrimary)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(KORATheme.graphite))
+                        .overlay(Circle().strokeBorder(KORATheme.hairline, lineWidth: 1))
+                        .shadow(color: Color(red: 0.16, green: 0.12, blue: 0.08).opacity(0.06), radius: 6, y: 2)
+                }
+                .buttonStyle(.plain)
+                .help("Sable Walkthrough & Guide")
 
                 Button {
                     withAnimation(KORATheme.springSnappy) {
