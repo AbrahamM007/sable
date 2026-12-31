@@ -94,7 +94,7 @@ rm -rf "$STAGE_DIR" "$TMP_DMG"
 
 # Optional Apple Developer ID DMG signing & notarization
 if [ "$SIGN_ID" != "-" ]; then
-  echo "▸ Signing DMG with Developer ID: $SIGN_ID…"
+  echo "▸ Signing DMG with Developer ID: ${SIGN_ID}…"
   codesign --force --timestamp --sign "$SIGN_ID" "$FINAL_DMG"
   if [ -n "$NOTARY_PROFILE" ]; then
     echo "▸ Submitting DMG to Apple Notarization (profile: $NOTARY_PROFILE)…"

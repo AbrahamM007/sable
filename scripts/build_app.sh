@@ -109,7 +109,7 @@ if [ "$SIGN_ID" = "-" ]; then
   echo "▸ Ad-hoc signing Sable.app…"
   codesign --force --deep --sign - "$APP"
 else
-  echo "▸ Signing Sable.app with Developer ID: $SIGN_ID…"
+  echo "▸ Signing Sable.app with Developer ID: ${SIGN_ID}…"
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_ID" "$APP"
 fi
 
