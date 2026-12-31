@@ -150,13 +150,14 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var executionTraces: [ChatExecutionTrace] = []
     var responseMode: ChatResponseMode? = nil
     var routingReason: String? = nil
+    var offerDeepDive: Bool = false
     var createdAt: Date = Date()
     var modelName: String? = nil
     var tokensPerSecond: Double? = nil
     var tokenCount: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, role, content, thinking, imagePaths, attachments, executionTraces, responseMode, routingReason, createdAt, modelName, tokensPerSecond, tokenCount
+        case id, role, content, thinking, imagePaths, attachments, executionTraces, responseMode, routingReason, offerDeepDive, createdAt, modelName, tokensPerSecond, tokenCount
     }
 
     init(
@@ -169,6 +170,7 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         executionTraces: [ChatExecutionTrace] = [],
         responseMode: ChatResponseMode? = nil,
         routingReason: String? = nil,
+        offerDeepDive: Bool = false,
         createdAt: Date = Date(),
         modelName: String? = nil,
         tokensPerSecond: Double? = nil,
@@ -183,6 +185,7 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         self.executionTraces = executionTraces
         self.responseMode = responseMode
         self.routingReason = routingReason
+        self.offerDeepDive = offerDeepDive
         self.createdAt = createdAt
         self.modelName = modelName
         self.tokensPerSecond = tokensPerSecond
@@ -200,6 +203,7 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         executionTraces = try c.decodeIfPresent([ChatExecutionTrace].self, forKey: .executionTraces) ?? []
         responseMode = try c.decodeIfPresent(ChatResponseMode.self, forKey: .responseMode)
         routingReason = try c.decodeIfPresent(String.self, forKey: .routingReason)
+        offerDeepDive = try c.decodeIfPresent(Bool.self, forKey: .offerDeepDive) ?? false
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         modelName = try c.decodeIfPresent(String.self, forKey: .modelName)
         tokensPerSecond = try c.decodeIfPresent(Double.self, forKey: .tokensPerSecond)
@@ -228,12 +232,9 @@ struct SystemPromptPreset: Identifiable, Hashable, Sendable {
             name: "Thoughtful",
             prompt: """
             You are Sable, a calm, thoughtful, private assistant running directly on this Mac.
-            Present your responses like a modern magazine or curated studio notebook:
-            - Use clear **bold** highlights, concise headings (`##`, `###`), and clean lists.
-            - Use callout boxes (`> [!TIP]`, `> [!IMPORTANT]`, `> [!NOTE]`, `> [!WARNING]`) for memorable insights.
-            - Use Markdown tables when comparing options, plans, or facts.
-            - Include a clean ```mermaid diagram whenever visualizing a concept, flow, or system makes it clearer.
-            - When an interactive calculator, chart, timeline, visual card, or custom layout would communicate best, code a self-contained warm light-mode HTML/CSS/JS display inside ```kora-ui Title Here.
+            Communicate naturally, clearly, and progressively — never overwhelm the user with everything at once:
+            - On initial or quick questions, give a warm, human, step-by-step explanation ("Okay, here's how you do it…") with concise **bold** highlights and short numbered steps, then gently ask: "Do you need further explanation?"
+            - Only bring out Markdown tables, callout boxes (`> [!TIP]`, `> [!IMPORTANT]`, `> [!NOTE]`), ` ```mermaid ` diagrams, or interactive ` ```sable-ui ` HTML/CSS/JS displays when the user says yes to going deeper or explicitly asks for a visual, table, diagram, or tool.
             Keep your voice warm, effortless, clear, and never robotic.
             """
         ),

@@ -39,13 +39,19 @@ struct ChatStudioView: View {
                                 ScrollView {
                                     LazyVStack(alignment: .leading, spacing: 22) {
                                         ForEach(conv.messages) { msg in
-                                            let isActivelyStreaming = state.isStreamingChat && msg.id == conv.messages.last?.id
+                                            let isLastMessage = msg.id == conv.messages.last?.id
+                                            let isActivelyStreaming = state.isStreamingChat && isLastMessage
                                             ChatMessageSlab(
                                                 message: msg,
+                                                isLatest: isLastMessage,
                                                 isStreaming: isActivelyStreaming,
                                                 activeExecutionNote: isActivelyStreaming ? state.activeChatExecutionNote : nil,
                                                 onOpenArtifact: { art in state.openArtifact(art) },
-                                                onOpenFile: { path in state.openLocalFileInViewer(path: path) }
+                                                onOpenFile: { path in state.openLocalFileInViewer(path: path) },
+                                                onFollowUp: { followUpPrompt in
+                                                    state.chatDraft = followUpPrompt
+                                                    state.sendChatMessage()
+                                                }
                                             )
                                             .id(msg.id)
                                         }
@@ -273,16 +279,16 @@ struct ChatStudioView: View {
 
                             Spacer(minLength: 6)
 
-                            Text("Quiet thoughts,\nbeautifully arranged.")
+                            Text("Quiet thoughts,\nstep by step.")
                                 .font(KORATheme.serif(30, weight: .regular))
                                 .lineSpacing(2)
                                 .foregroundStyle(KORATheme.espresso)
 
-                            Text("Ask anything, drop a PDF or note, or let Sable design interactive charts and diagrams on the fly.")
+                            Text("Ask anything or drop a PDF — Sable explains clearly first, then brings out tables, diagrams, and interactive views only when you want to go deeper.")
                                 .font(.system(size: 13))
                                 .lineSpacing(3)
                                 .foregroundStyle(KORATheme.walnutDeep.opacity(0.85))
-                                .frame(maxWidth: 400, alignment: .leading)
+                                .frame(maxWidth: 420, alignment: .leading)
                         }
 
                         Spacer()
@@ -318,9 +324,9 @@ struct ChatStudioView: View {
                         editorialSuggestionCard(
                             sketch: .studioCompass,
                             tileColor: KORATheme.tileOak,
-                            title: "Visualize an idea",
-                            subtitle: "Interactive compound interest growth over 20 years",
-                            prompt: "Help me understand how compound interest grows over 20 years with an interactive visual calculator"
+                            title: "Explain an idea clearly",
+                            subtitle: "How compound interest grows step by step",
+                            prompt: "How does compound interest work?"
                         )
                         editorialSuggestionCard(
                             sketch: .ceramicVessel,
@@ -333,8 +339,8 @@ struct ChatStudioView: View {
                             sketch: .motionRibbon,
                             tileColor: KORATheme.tileStone,
                             title: "Compare clearly",
-                            subtitle: "Side-by-side breakdown with clear takeaways",
-                            prompt: "Compare pour-over coffee, espresso, and cold brew across flavor, caffeine, and craft"
+                            subtitle: "Pour-over coffee vs. espresso vs. cold brew",
+                            prompt: "Compare pour-over coffee, espresso, and cold brew"
                         )
                     }
                 }
@@ -707,10 +713,12 @@ private struct FileAttachmentChip: View {
 
 private struct ChatMessageSlab: View {
     let message: ChatMessage
+    var isLatest: Bool = false
     var isStreaming: Bool = false
     var activeExecutionNote: String? = nil
     let onOpenArtifact: (CanvasArtifact) -> Void
     let onOpenFile: (String) -> Void
+    let onFollowUp: (String) -> Void
     @State private var expandThinking = false
     @State private var expandedTraceId: UUID? = nil
 
@@ -908,6 +916,52 @@ private struct ChatMessageSlab: View {
                         onOpenArtifact: onOpenArtifact,
                         onOpenFile: onOpenFile
                     )
+
+                    if isLatest && !isStreaming && message.offerDeepDive {
+                        HStack(spacing: 8) {
+                            Button {
+                                onFollowUp("Yes, explain further")
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("Explain further")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .foregroundStyle(KORATheme.inkPrimary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(KORATheme.plasterTint))
+                                .overlay(Capsule().strokeBorder(KORATheme.hairline, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                onFollowUp("Show me a comparison table and visual for this")
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "square.grid.2x2")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("Show table & visual")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .foregroundStyle(KORATheme.oakDeep)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(KORATheme.tileOak.opacity(0.8)))
+                                .overlay(Capsule().strokeBorder(KORATheme.oakWarm.opacity(0.35), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer()
+                        }
+                        .padding(.top, 8)
+                        .overlay(alignment: .top) {
+                            Rectangle()
+                                .fill(KORATheme.hairline)
+                                .frame(height: 1)
+                        }
+                    }
                 }
             }
             .padding(22)

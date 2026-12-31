@@ -675,6 +675,13 @@ final class AppState {
         let routingReason = routed.reason
         selectedChatModel = model
 
+        let previousAssistantOfferedDeepDive = conversations[convIdx].messages
+            .last(where: { $0.role == .assistant })?.offerDeepDive ?? false
+        let wantsDeepVisuals = detectWantsDeepVisuals(
+            prompt: effectivePrompt,
+            previousAssistantOfferedDeepDive: previousAssistantOfferedDeepDive
+        )
+
         conversations[convIdx].messages.append(userMsg)
         if conversations[convIdx].messages.count == 1 {
             conversations[convIdx].title = String(effectivePrompt.prefix(38))
@@ -687,6 +694,7 @@ final class AppState {
             content: "",
             responseMode: mode,
             routingReason: routingReason,
+            offerDeepDive: !wantsDeepVisuals,
             modelName: model
         )
         conversations[convIdx].messages.append(assistantMsg)
@@ -694,7 +702,14 @@ final class AppState {
         let assistantId = assistantMsg.id
         let history = Array(conversations[convIdx].messages.dropLast())
         let baseSysPrompt = conversations[convIdx].systemPrompt
-        let visualPrompt = autoVisualDisplayEnabled ? (baseSysPrompt + "\n\n" + Self.autonomousDisplayDirective) : baseSysPrompt
+        let visualPrompt: String
+        if wantsDeepVisuals && autoVisualDisplayEnabled {
+            visualPrompt = baseSysPrompt + "\n\n" + Self.autonomousDisplayDirective
+        } else if !wantsDeepVisuals {
+            visualPrompt = baseSysPrompt + "\n\n" + Self.progressiveConversationalDirective
+        } else {
+            visualPrompt = baseSysPrompt
+        }
         let sysPrompt: String
         switch mode {
         case .instant:
@@ -1023,7 +1038,16 @@ final class AppState {
             // Automatically register rich artifacts & open custom coded displays / files in Canvas Viewer
             if let cIdx = conversations.firstIndex(where: { $0.id == convId }),
                let mIdx = conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
-                autoProcessResponseVisuals(conversations[cIdx].messages[mIdx].content)
+                let finalContent = conversations[cIdx].messages[mIdx].content
+                autoProcessResponseVisuals(finalContent)
+                // If the response already includes a table, diagram, or interactive widget, don't duplicate the deep-dive prompt pills
+                if finalContent.contains("```mermaid")
+                    || finalContent.contains("```sable-ui")
+                    || finalContent.contains("```kora-ui")
+                    || finalContent.contains("\n| ---")
+                    || finalContent.contains("\n|---") {
+                    conversations[cIdx].messages[mIdx].offerDeepDive = false
+                }
             }
             persistVault()
         }
@@ -1301,15 +1325,55 @@ final class AppState {
         return firstMatch(["qwen3:32b", "qwen3:14b", "qwen3:8b", "qwen3:4b", "llama3.1:8b", "gemma3:12b", "llama3.2:3b"]) ?? pool[0].name
     }
 
+    /// Determines whether the user explicitly asked for tables/diagrams/visuals or accepted a previous "Do you need further explanation?" offer.
+    private func detectWantsDeepVisuals(prompt: String, previousAssistantOfferedDeepDive: Bool) -> Bool {
+        let lower = prompt.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let explicitVisualKeywords = [
+            "table", "diagram", "mermaid", "chart", "graph", "flowchart",
+            "visual", "visualize", "interactive", "calculator", "timer",
+            "dashboard", "widget", "simulator", "timeline", "deep dive",
+            "go deeper", "explain further", "full breakdown", "detailed breakdown",
+            "show me a", "build a quiet", "build a ", "create a tool", "compare in a table"
+        ]
+        if explicitVisualKeywords.contains(where: { lower.contains($0) }) {
+            return true
+        }
+
+        if previousAssistantOfferedDeepDive {
+            let clean = lower.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+            let followUpTriggers = [
+                "yes", "yeah", "yep", "yup", "sure", "please", "ok", "okay",
+                "yes please", "more", "tell me more", "go ahead", "continue",
+                "more detail", "more details", "explain more", "break it down",
+                "elaborate", "further", "show more", "go on"
+            ]
+            if followUpTriggers.contains(clean) || followUpTriggers.contains(where: { lower.hasPrefix($0 + " ") || lower.hasPrefix($0 + ",") }) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private static let progressiveConversationalDirective = """
+    PROGRESSIVE CONVERSATIONAL STYLE (SABLE):
+    Keep this first reply calm, human, clear, and easy to digest — NEVER dump everything at once:
+    1. Walk through the essentials conversationally (e.g. "Okay, here's how you build/do it…" with 3–5 concise numbered steps or short bullets and light **bold** highlights).
+    2. Do NOT emit Markdown tables, ` ```mermaid ` diagrams, `> [!CALLOUT]` boxes, or ` ```sable-ui ` interactive HTML displays on this turn.
+    3. Keep it focused and practical so the user isn't overwhelmed.
+    4. End with one brief, friendly question offering to go deeper — for example: "Do you need further explanation? I can break this down with a table, diagram, or interactive view if you'd like."
+    5. If the user explicitly asked to open an existing local file, you may still emit `[[OPEN_FILE:/absolute/path/to/file]]`.
+    """
+
     private static let autonomousDisplayDirective = """
-    AUTONOMOUS VISUAL & EDITORIAL PRESENTATION ENGINE (SABLE):
-    You control Sable's native visual canvas. On EVERY response, autonomously choose the clearest, most refined way to present information—never default to a dull wall of plain text when structure or visuals communicate better:
+    DEEP EXPLANATION & VISUAL PRESENTATION ENGINE (SABLE):
+    The user asked to go deeper or requested a visual/interactive view. Now bring out Sable's full editorial richness:
     1. **Editorial Clarity**: Use crisp headings (`##`, `###`), **bold** key phrases, numbered steps, and decorated callout boxes (`> [!IMPORTANT]`, `> [!TIP]`, `> [!NOTE]`, `> [!WARNING]`) for takeaways.
-    2. **Tables**: Whenever comparing items, plans, choices, pros/cons, schedules, or numbers, automatically emit a clean Markdown table.
-    3. **Diagrams (` ```mermaid `)**: Whenever explaining a process, timeline, architecture, or relationship, automatically include a clean ` ```mermaid ` diagram (quote labels containing parentheses or brackets).
-    4. **Custom Coded Displays (` ```sable-ui Title Here `)**: Whenever an answer would shine as an interactive visualization, calculator, chart, timeline, visual card layout, simulator, or dashboard—**autonomously choose to code it** inside a self-contained ` ```sable-ui Short Title ` fenced block using warm light-mode Wood-on-White-Concrete HTML/CSS/JS (background `#FAF8F4`, concrete surface `#F1EDE6`, borders `rgba(35,31,27,0.10)`, espresso ink `#231F1B`, honeyed oak accent `#9E734B`, eucalyptus sage `#557C64`). Keep all CSS, SVG, and JavaScript 100% inline and self-contained — NEVER import external CDN scripts or stylesheets so displays work offline on every Mac. Do NOT explain the HTML code; Sable renders it live automatically!
+    2. **Tables**: Whenever comparing items, plans, choices, pros/cons, schedules, or numbers, emit a clean Markdown table.
+    3. **Diagrams (` ```mermaid `)**: Whenever explaining a process, timeline, architecture, or relationship, include a clean ` ```mermaid ` diagram (quote labels containing parentheses or brackets).
+    4. **Custom Coded Displays (` ```sable-ui Title Here `)**: Whenever an interactive visualization, calculator, chart, timeline, timer, visual card layout, or dashboard shines best, code it inside a self-contained ` ```sable-ui Short Title ` fenced block using warm light-mode Wood-on-White-Concrete HTML/CSS/JS (background `#FAF8F4`, concrete surface `#F1EDE6`, borders `rgba(35,31,27,0.10)`, espresso ink `#231F1B`, honeyed oak accent `#9E734B`, eucalyptus sage `#557C64`). Keep all CSS, SVG, and JavaScript 100% inline and self-contained — NEVER import external CDN scripts or stylesheets so displays work offline on every Mac. Do NOT explain the HTML code; Sable renders it live automatically!
     5. **Open Local Files**: To open an existing local file in Sable's native PDF/Image/Document Viewer, emit a line `[[OPEN_FILE:/absolute/path/to/file]]`.
-    For simple quick questions, stay concise and warm with bold highlights; bring out diagrams or custom displays whenever the topic genuinely benefits from them.
     """
 
     private func detectExistingLocalFileURLs(in text: String) -> [URL] {
